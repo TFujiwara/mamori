@@ -27,9 +27,12 @@ del autor antes del primer commit público.
       `v1.0.0`). Escaneo de secretos del árbol de trabajo **antes del primer
       commit**: limpio (sin claves, tokens, `.env`, claves privadas ni bases
       de datos; el `.gitignore` excluye runtime y cachés).
-- [x] **Disponibilidad del nombre en PyPI:** `mamori` **no está registrado**
-      (comprobado vía API de PyPI, 2026-12-30). Alternativa libre:
-      `mamori-blue`.
+- [x] **Nombre del proyecto: `mamori` (decisión del autor, 2026-12-30).**
+      PyPI: `mamori` **no está registrado** (comprobado vía API de PyPI).
+      Las colisiones de marca se conocen y se aceptan (vendor comercial
+      `mamori.io`, benchmark académico MAMORI/IEEE, otros proyectos en
+      GitHub — detalle en el pendiente de abajo): el nombre se **mantiene**;
+      no se usa alternativa (`mamori-blue` descartada).
 - [x] **Licencia decidida: AGPL-3.0-or-later** (decisión del autor,
       2026-12-30; el documento de diseño la dejaba abierta frente a
       Apache-2.0). LICENSE actualizada con el texto oficial de la FSF.
@@ -47,7 +50,8 @@ del autor antes del primer commit público.
       comercial de PAM/Zero Trust (desde 2019, con capa «PAM for AI»);
       `mamori.xyz` (whitepaper de smart contracts) y un proyecto homónimo en
       DevPost también existen; `mamori.dev` resuelve pero sin página visible
-      (no se puede confirmar disponibilidad). Decide dominio y correo de
+      (no se puede confirmar disponibilidad). El nombre queda fijo
+      (`mamori`); decide el usuario de GitHub, el dominio y el correo de
       contacto.
 - [ ] **Batería de inyección contra modelo real:** la batería obligatoria
       (`tests/injection/`, espejo en `src/mamori/injection/`) corre con LLM
