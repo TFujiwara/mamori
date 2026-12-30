@@ -6,6 +6,7 @@ import json
 import time
 from dataclasses import dataclass, field
 
+from mamori.core.audit import AuditLog
 from mamori.core.case_graph import CaseGraph
 from mamori.core.policy import PolicyEngine, ScopeRule
 
@@ -32,9 +33,13 @@ class Orchestrator:
         self,
         case_graph: CaseGraph,
         policy: PolicyEngine | None = None,
+        audit: AuditLog | None = None,
     ):
         self.graph = case_graph
         self.policy = policy or PolicyEngine()
+        # Log firmado opcional: con él, el cierre de caso deja rastro (el
+        # grafo registra el estado; el log solo añade, nunca reescribe).
+        self.audit = audit
 
     def open_case(self, case_id: str, objective: str, scope: list[str] | None = None) -> CaseState:
         """Abre un nuevo caso y lo registra en el grafo y la auditoría."""
@@ -73,3 +78,21 @@ class Orchestrator:
                 data["total_tokens"] = state.cost_tokens
                 case_node.data = json.dumps(data)
                 sess.commit()
+        # El cierre deja rastro en el log firmado (si el orquestador tiene
+        # uno): el detalle lleva estado, tiempo y tokens del caso.
+        if self.audit is not None:
+            detail = json.dumps(
+                {
+                    "status": final_status,
+                    "elapsed_seconds": state.elapsed,
+                    "total_tokens": state.cost_tokens,
+                },
+                sort_keys=True,
+            )
+            self.audit.record(
+                "orchestrator",
+                "close_case",
+                target=state.case_id,
+                detail=detail,
+                decision=final_status,
+            )

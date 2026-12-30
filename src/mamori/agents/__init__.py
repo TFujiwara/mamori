@@ -15,7 +15,7 @@ Los agentes históricos (documento de diseño) se mantienen:
   aprobación humana; la ejecución (nivel 2) pasa por ``ApprovalGate``.
 """
 
-from mamori.agents.engineer.agent import EngineerAgent
+from mamori.agents.engineer.agent import EngineerAgent, harden_facts_ok
 from mamori.agents.products import (
     AgentProduct,
     AgentProfile,
@@ -41,6 +41,7 @@ __all__ = [
     "EngineerAgent",
     "ReaderAgent",
     "ResponderAgent",
+    "harden_facts_ok",
     "hunt_query_level",
     "product_can",
     "product_level",

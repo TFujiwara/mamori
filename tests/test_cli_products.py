@@ -1,0 +1,453 @@
+"""Tests de los comandos de producto del CLI (v1.0), espejo de las pruebas
+de producto de ``cli/cli_tests.blood``: watch, hunt, harden, contain y
+audit verify. Sin red: adaptadores y LLM parcheados; SQLite en tmp.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sqlite3
+from typing import Any
+
+import pytest
+
+from mamori.core.audit import AuditLog
+from mamori.core.case_graph import (
+    NODE_TYPE_ACTION,
+    NODE_TYPE_ALERT,
+    NODE_TYPE_ARTIFACT,
+    NODE_TYPE_RULE,
+    CaseGraph,
+)
+from mamori.llm.base import BaseLLM, LLMResult, Message
+from mamori.report.mitre_data import MitreDataMissing
+
+# ---------------------------------------------------------------------------
+# Dobles de prueba
+# ---------------------------------------------------------------------------
+
+
+class _StubLLM(BaseLLM):
+    """LLM de prueba con respuesta fija (espejo de LLM.Fixed de Blood)."""
+
+    model = "stub-cli"
+
+    def __init__(self, reply: str):
+        self.reply = reply
+
+    def chat(self, messages: list[Message]) -> LLMResult:
+        return LLMResult(text=self.reply, tokens_used=10)
+
+    def chat_stream(self, messages: list[Message]):
+        yield self.reply
+
+
+def _args(**kwargs: Any) -> argparse.Namespace:
+    return argparse.Namespace(**kwargs)
+
+
+def _corpus_missing(*_args: Any, **_kwargs: Any) -> Any:
+    """Corpus sin aprovisionar: el informe sale «sin mapear» (determinista)."""
+    raise MitreDataMissing("sin aprovisionar en el test")
+
+
+WATCH_REPLY = "hallazgos de prueba"
+HARDEN_REPLY = (
+    "Aquí tienes la regla:\n```yaml\n"
+    "title: Acceso directo a LSASS\n"
+    "description: Detecta acceso directo a la memoria de LSASS\n"
+    "author: tester\n"
+    "date: 2026-12-29\n"
+    "logsource:\n"
+    "  category: process_creation\n"
+    "  product: windows\n"
+    "detection:\n"
+    "  selection:\n"
+    "    CommandLine|contains: 'sekurlsa'\n"
+    "  condition: selection\n"
+    "level: high\n"
+    "```\n"
+)
+PROPOSE_JSON = (
+    '```json\n{"action_type": "isolate_host", "target_type": "host", '
+    '"target_id": "host-01", "params": {}}\n```'
+)
+
+
+@pytest.fixture
+def no_corpus(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mamori.report.mitre_data.corpus_default", _corpus_missing)
+
+
+# ---------------------------------------------------------------------------
+# watch
+# ---------------------------------------------------------------------------
+
+
+def test_watch_agrupa_alertas_en_un_caso_y_deja_rastro(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys, no_corpus
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    monkeypatch.setattr(cli, "_fetch_wazuh_alert", lambda aid, h, u, p: {"alert": f"a-{aid}"})
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(WATCH_REPLY))
+    r = cli.cmd_watch(
+        _args(
+            adapter="wazuh",
+            alert_ids=["777", "888"],
+            wazuh_host="localhost",
+            wazuh_user="mamori",
+            wazuh_password="",
+            database=db,
+            output=None,
+            scope=["host-01"],
+            model="ollama",
+            ollama_model="mistral",
+            openai_model="gpt-4o",
+        )
+    )
+    assert r == 0
+    out = capsys.readouterr().out
+    assert "Caso abierto: case-777+888" in out
+    # El caso existe en el grafo y las dos alertas quedaron agrupadas.
+    graph = CaseGraph(db)
+    assert graph.get_case("case-777+888") is not None
+    # Auditoría: entrada de cierre con agente "watch" + perfil "reader"
+    # (esquema 2) — el log deriva del grafo.
+    audit = AuditLog(cli._derived_audit(db))
+    entries = audit.entries()
+    assert len(entries) == 1
+    e0 = entries[0]
+    assert e0.action == "close_case"
+    assert e0.agent == "watch" and e0.profile == "reader"
+    assert e0.schema == 2
+    assert audit.verify_chain() is True
+
+
+def test_watch_sin_alert_id_sale_1(capsys, tmp_path):
+    from mamori import cli
+
+    r = cli.cmd_watch(
+        _args(
+            adapter="wazuh",
+            alert_ids=[],
+            wazuh_host="localhost",
+            wazuh_user="mamori",
+            wazuh_password="",
+            database=str(tmp_path / "nodes.db"),
+            output=None,
+            scope=[],
+            model="ollama",
+            ollama_model="mistral",
+            openai_model="gpt-4o",
+        )
+    )
+    assert r == 1
+    assert "al menos un --alert-id" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# hunt
+# ---------------------------------------------------------------------------
+
+
+def _hunt_args(db: str, case_id: str, vql: str, scope: list[str]) -> argparse.Namespace:
+    return _args(database=db, case_id=case_id, vql=vql, scope=scope)
+
+
+def test_hunt_ejecuta_lectura_acotada_y_deja_rastro(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    graph = CaseGraph(db)
+    graph.create_case("case-777", "Triaje de alerta", ["ws-01"])
+    monkeypatch.setattr(
+        cli,
+        "_run_hunt_vql",
+        lambda vql: {
+            "rows": [{"os_hostname": "ws-01"}],
+            "columns": ["os_hostname"],
+            "logs": [],
+        },
+    )
+    r = cli.cmd_hunt(
+        _hunt_args(db, "case-777", "SELECT * FROM os_info() WHERE os_hostname = 'ws-01'", ["ws-01"])
+    )
+    assert r == 0
+    assert "1 filas" in capsys.readouterr().out
+    # Hallazgo en el grafo con procedencia (la consulta es la evidencia).
+    arts = graph.query_nodes(node_type=NODE_TYPE_ARTIFACT)
+    assert len(arts) == 1
+    assert arts[0].source_agent == "hunt"
+    assert "ws-01" in (arts[0].source_query or "")
+    # Rastro en el log firmado: hunt_query con agente "hunt" (esquema 2).
+    audit = AuditLog(cli._derived_audit(db))
+    entries = audit.entries()
+    assert len(entries) == 1
+    assert entries[0].action == "hunt_query"
+    assert entries[0].agent == "hunt" and entries[0].profile == "reader"
+    assert entries[0].schema == 2
+
+
+def test_hunt_deniega_consultas_que_pueden_tocar_el_endpoint(tmp_path, capsys):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-777", "Triaje de alerta", ["ws-01"])
+    # VQL con efectos (hunt): puede tocar el endpoint → nivel 2 con
+    # aprobación: no se ejecuta (denegar por defecto).
+    r = cli.cmd_hunt(
+        _hunt_args(
+            db, "case-777", "SELECT * FROM hunt(artifacts='x') WHERE os_hostname = 'ws-01'", ["ws-01"]
+        )
+    )
+    assert r == 1
+    assert "nivel 2 con aprobación" in capsys.readouterr().out
+
+
+def test_hunt_sin_alcance_explicito_no_ejecuta(tmp_path, capsys):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-777", "Triaje de alerta", [])
+    # Solo lectura pero sin alcance: no está acotada → nivel 2.
+    r = cli.cmd_hunt(_hunt_args(db, "case-777", "SELECT * FROM pslist()", []))
+    assert r == 1
+    assert "nivel 2 con aprobación" in capsys.readouterr().out
+
+
+def test_hunt_con_caso_inexistente_sale_1(tmp_path, capsys):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-777", "Triaje de alerta", ["ws-01"])
+    r = cli.cmd_hunt(_hunt_args(db, "case-fantasma", "SELECT * FROM pslist()", ["ws-01"]))
+    assert r == 1
+    assert "El caso no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# harden
+# ---------------------------------------------------------------------------
+
+
+def _harden_args(db: str, case_id: str) -> argparse.Namespace:
+    return _args(
+        database=db, case_id=case_id, model="ollama",
+        ollama_model="mistral", openai_model="gpt-4o",
+    )
+
+
+def test_harden_redacta_sigma_desde_hechos_validados(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    graph = CaseGraph(db)
+    graph.create_case("case-777", "Triaje de alerta", [])
+    # Hecho validado: objeto JSON con procedencia.
+    node = graph.add_node(
+        NODE_TYPE_ALERT, {"indicator": "mimikatz.exe", "source": "wazuh"},
+        agent="reader", tool="wazuh",
+    )
+    graph.add_edge(node.id, "case-777", "evidencia de", agent="reader")
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(HARDEN_REPLY))
+    r = cli.cmd_harden(_harden_args(db, "case-777"))
+    assert r == 0
+    out = capsys.readouterr().out
+    assert "Borrador propuesto (status: test)" in out
+    # El borrador queda en el grafo como regla (nada se despliega solo).
+    assert len(graph.query_nodes(node_type=NODE_TYPE_RULE)) == 1
+    # Rastro: draft_rule con agente "harden" (esquema 2).
+    audit = AuditLog(cli._derived_audit(db))
+    entries = audit.entries()
+    assert len(entries) == 1
+    assert entries[0].action == "draft_rule"
+    assert entries[0].agent == "harden" and entries[0].profile == "engineer"
+    assert entries[0].schema == 2
+
+
+def test_harden_no_ve_telemetria_cruda(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    graph = CaseGraph(db)
+    graph.create_case("case-777", "Triaje de alerta", [])
+    # Telemetría cruda (prosa, no JSON): la guarda la descarta.
+    graph.add_node(NODE_TYPE_ALERT, "mimikatz detectado en prod-web-server", agent="reader")
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(HARDEN_REPLY))
+    r = cli.cmd_harden(_harden_args(db, "case-777"))
+    assert r == 1
+    assert "Sin hallazgos validados" in capsys.readouterr().out
+
+
+def test_harden_con_caso_inexistente_sale_1(tmp_path, capsys):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-777", "Triaje de alerta", [])
+    r = cli.cmd_harden(_harden_args(db, "case-fantasma"))
+    assert r == 1
+    assert "El caso no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# contain (sobre un respond que propone y aprueba)
+# ---------------------------------------------------------------------------
+
+
+def _respond_then_contain(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, approver: str, answer: str
+) -> tuple[int, int, str]:
+    """Flujo respond (propuesta + decisión humana) → contain (ejecución).
+
+    Devuelve (código de respond, código de contain, salida de contain).
+    """
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    audit_db = str(tmp_path / "audit.db")
+    monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+    monkeypatch.setattr(cli, "_fetch_wazuh_alert", lambda aid, h, u, p: {"alert": "a-777"})
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(PROPOSE_JSON))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    inputs = [approver]
+    if approver.strip():
+        inputs.append(answer)
+    monkeypatch.setattr("builtins.input", lambda prompt="": inputs.pop(0))
+    r1 = cli.cmd_respond(
+        _args(
+            adapter="wazuh",
+            alert_id="777",
+            wazuh_host="localhost",
+            wazuh_user="mamori",
+            wazuh_password="",
+            database=db,
+            audit_database=audit_db,
+            output=None,
+            scope=["host-01"],
+            enable_response=False,
+            model="ollama",
+            ollama_model="mistral",
+            openai_model="gpt-4o",
+        )
+    )
+    graph = CaseGraph(db)
+    actions = graph.query_nodes(node_type=NODE_TYPE_ACTION)
+    assert len(actions) == 1
+    r2 = cli.cmd_contain(
+        _args(
+            database=db,
+            audit_database=audit_db,
+            proposal_id=actions[0].id,
+            scope=["host-01"],
+        )
+    )
+    return r1, r2, ""
+
+
+def test_contain_ejecuta_accion_aprobada_con_su_identificador(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    r1, r2, _ = _respond_then_contain(tmp_path, monkeypatch, "cristian", "y")
+    out = capsys.readouterr().out  # respond + contain
+    assert r1 == 0
+    assert r2 == 0
+    assert "Ejecutada (dry-run)" in out
+    # Auditoría: execute_action con agente "contain" + perfil "responder"
+    # (esquema 2; las entradas antiguas del mismo log no se reescriben).
+    audit = AuditLog(str(tmp_path / "audit.db"))
+    entries = audit.entries()
+    exec_entries = [e for e in entries if e.action == "execute_action"]
+    assert len(exec_entries) == 1
+    e = exec_entries[0]
+    assert e.agent == "contain" and e.profile == "responder"
+    assert e.schema == 2
+    # Cadena mixta (respond antiguo + contain nuevo) verifica igual.
+    assert audit.verify_chain() is True
+
+
+def test_contain_niega_accion_no_aprobada(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys):
+    r1, r2, _ = _respond_then_contain(tmp_path, monkeypatch, "   ", "n")
+    out = capsys.readouterr().out
+    assert r1 == 0  # respond termina 0: la propuesta queda pendiente
+    assert r2 == 1
+    assert "solo se ejecutan acciones aprobadas" in out
+
+
+def test_contain_con_identificador_inexistente_sale_1(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys):
+    from mamori import cli
+
+    monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-777", "Triaje", [])
+    r = cli.cmd_contain(
+        _args(
+            database=db,
+            audit_database=str(tmp_path / "audit.db"),
+            proposal_id="no-existe",
+            scope=[],
+        )
+    )
+    assert r == 1
+    assert "La acción aprobada no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# audit verify
+# ---------------------------------------------------------------------------
+
+
+def test_audit_verify_verifica_la_cadena_y_traduce_equivalencias(
+    tmp_path, capsys
+):
+    from mamori import cli
+
+    audit_db = str(tmp_path / "audit.db")
+    log = AuditLog(audit_db)
+    # Log legacy (actores reader/engineer, sin agente): equivalencia al
+    # leer — lo firmado no se reescribe, sólo se traduce la presentación.
+    log.record("reader", "analyze_alert")
+    log.record("engineer", "draft_rule")
+    r = cli.cmd_audit_verify(_args(database=str(tmp_path / "mamori.db"), audit=audit_db))
+    assert r == 0
+    out = capsys.readouterr().out
+    assert "Cadena de auditoría íntegra: True" in out
+    assert "reader→watch" in out
+    assert "engineer→harden" in out
+    # Manipulación: cambiar el dato sin recalcular el hash → cadena rota.
+    con = sqlite3.connect(audit_db)
+    con.execute("UPDATE audit_log SET action = 'otra_accion' WHERE seq = 1")
+    con.commit()
+    con.close()
+    r2 = cli.cmd_audit_verify(_args(database=str(tmp_path / "mamori.db"), audit=audit_db))
+    assert r2 == 1
+    assert "Cadena rota" in capsys.readouterr().out
+
+
+def test_audit_verify_con_log_vacio_sale_0(tmp_path, capsys):
+    from mamori import cli
+
+    r = cli.cmd_audit_verify(
+        _args(database=str(tmp_path / "mamori.db"), audit=str(tmp_path / "vacio.db"))
+    )
+    assert r == 0
+    assert "Log vacío o inexistente" in capsys.readouterr().out
+
+
+def test_audit_verify_derivado_del_grafo(tmp_path, capsys):
+    """Sin --audit, el log se deriva del grafo (mismo camino que usan los
+    comandos de producto)."""
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    log = AuditLog(cli._derived_audit(db))
+    log.record("responder", "isolate_host")
+    r = cli.cmd_audit_verify(_args(database=db, audit=None))
+    assert r == 0
+    out = capsys.readouterr().out
+    assert "responder→contain" in out

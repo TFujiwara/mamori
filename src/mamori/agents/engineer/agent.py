@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import yaml
@@ -9,6 +10,23 @@ import yaml
 from mamori.adapters.sigma import SigmaAdapter
 from mamori.core.case_graph import NODE_TYPE_RULE, CaseGraph
 from mamori.llm.base import BaseLLM, Message
+
+
+def harden_facts_ok(facts: str) -> bool:
+    """¿Pasa este dato del grafo como «hecho validado» para Harden?
+
+    Denegar por defecto: bytes NUL (contenido binario) nunca son un hecho
+    validado; un hecho validado es un objeto JSON (la forma del dato del
+    grafo) — un blob crudo, una cadena suelta o YAML no lo son. Harden no
+    ve telemetría cruda: lo que no pasa esta guarda no llega al modelo.
+    """
+    if "\x00" in facts:
+        return False
+    try:
+        value = json.loads(facts)
+    except ValueError:
+        return False
+    return isinstance(value, dict)
 
 
 class EngineerAgent:

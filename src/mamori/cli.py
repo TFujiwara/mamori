@@ -266,6 +266,373 @@ def cmd_sign_plugin(args: argparse.Namespace) -> int:
     return 0
 
 
+def _derived_audit(database: str) -> str:
+    """Path del log de auditoría derivado del del grafo (SQLite: un .db →
+    par .db de auditoría; el grafo y el log son almacenes separados)."""
+    return database + ".audit.db"
+
+
+def _corpus_for_report():
+    """Carga los corpora MITRE para el informe (best effort): si un corpus
+    falta o no verifica su checksum, avisa y sigue sin él — el informe marca
+    «sin mapear» lo no verificado (denegar por defecto). Devuelve None si no
+    carga ninguno (sección «sin mapear» completa)."""
+    from mamori.core.knowledge import KnowledgeKind
+    from mamori.report.mitre_data import (
+        MitreCorpus,
+        MitreCorpusSet,
+        MitreDataBad,
+        MitreDataChecksum,
+        MitreDataMissing,
+        corpus_default,
+    )
+
+    def load(kind: KnowledgeKind, name: str, path: str) -> MitreCorpus | None:
+        try:
+            return corpus_default(kind)
+        except MitreDataMissing:
+            print(f"⚠️  Corpus {name} no aprovisionado ({path}): informe sin verificación {name}")
+        except MitreDataChecksum:
+            print(
+                f"⚠️  Corpus {name} no verifica su sha256 (corrupto u otra versión): "
+                f"informe sin verificación {name}"
+            )
+        except (MitreDataBad, OSError):
+            print(f"⚠️  Corpus {name} ilegible (no es un bundle STIX): informe sin verificación {name}")
+        return None
+
+    attack = load(KnowledgeKind.ATTACK, "ATT&CK", "data/mitre/enterprise-attack.json")
+    atlas = load(KnowledgeKind.ATLAS, "ATLAS", "data/mitre/stix-atlas.json")
+    if attack is None and atlas is None:
+        return None
+    return MitreCorpusSet(attack=attack, atlas=atlas)
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """v1.0: producto Watch (lector, nivel 0) — leer telemetría cruda y
+    agrupar alertas en casos. Abre un caso, agrupa en él una o más alertas
+    de Wazuh, ejecuta el plan lector y genera el informe con los corpora
+    MITRE verificados (si están aprovisionados). Nunca toma acciones."""
+    from mamori.agents.reader.agent import ReaderAgent
+    from mamori.core.audit import AuditLog
+
+    if not args.alert_ids:
+        print("❌ watch necesita al menos un --alert-id")
+        return 1
+    if args.adapter != "wazuh":
+        print("⚠️  Solo se soporta 'wazuh' como adaptador en v1.0")
+        return 1
+    if args.model not in ("ollama", "openai"):
+        print("❌ Modelo no reconocido. Usa 'ollama' o 'openai'")
+        return 1
+
+    graph = CaseGraph(args.database)
+    # Producto Watch: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(_derived_audit(args.database), agent="watch", profile="reader")
+    policy = PolicyEngine()
+    orchestrator = Orchestrator(graph, policy, audit)
+
+    # 1. Abrir caso: todas las alertas pedidas se agrupan en uno solo.
+    ids = "+".join(args.alert_ids)
+    case_id = f"case-{ids}"
+    case = orchestrator.open_case(
+        case_id=case_id,
+        objective=f"Watch: agrupar alertas {ids}",
+        scope=args.scope or [],
+    )
+    print(f"📋 Caso abierto: {case_id}")
+
+    # 2. Leer cada alerta y agrupar (Watch: telemetría cruda, nivel 0).
+    alert_data: dict[str, Any] = {}
+    for aid in args.alert_ids:
+        try:
+            alert_data[aid] = _fetch_wazuh_alert(
+                aid, args.wazuh_host, args.wazuh_user, args.wazuh_password
+            )
+        except (URLError, OSError) as e:
+            print(f"❌ Error conectando a Wazuh: {e}")
+            return 1
+    print(f"🔍 {len(alert_data)} datos de telemetría obtenidos y agrupados en el caso")
+
+    # 3. Ejecutar plan (lector, nivel 0).
+    planner = Planner(graph)
+    tasks = planner.plan_from_objective(case.objective, case.scope)
+    print(f"📝 Plan: {len(tasks)} tareas")
+    llm = _build_llm(args)
+    if llm is None:
+        return 1
+    reader = ReaderAgent(llm, graph, case_id=case_id)
+    for _task in tasks:
+        task_instance = planner.next_task()
+        if task_instance is None:
+            break
+        print(f"  ▶ Ejecutando: {task_instance.description}")
+        result = reader.execute_task(task_instance.id, task_instance.description, alert_data)
+        planner.complete_task(task_instance.id, result)
+        if not orchestrator.check_limits(case):
+            print("  ⚠️  Límite alcanzado, deteniendo ejecución")
+            break
+
+    # 4. Informe (con los corpora MITRE verificados, si están aprovisionados).
+    corpus = _corpus_for_report()
+    report = ReportGenerator().generate(case_id, graph, corpus=corpus)
+    if args.output:
+        path = ReportGenerator().save(case_id, report, args.output)
+        print(f"📄 Informe guardado: {path}")
+    else:
+        print("\n--- INFORME ---\n")
+        print(report)
+
+    # 5. Cerrar caso: el orquestador deja el rastro en el log firmado.
+    orchestrator.close_case(case)
+    return 0
+
+
+def _run_hunt_vql(vql: str) -> dict[str, Any]:
+    """Ejecuta la VQL de Hunt contra el servidor Velociraptor. La guarda de
+    solo lectura del adaptador la revisa una vez más (defensa en
+    profundidad). La config del cliente gRPC vía ``MAMORI_VRL_CONFIG``; los
+    topes del escaneo de endpoints NO son de Hunt: Hunt solo lee."""
+    from mamori.adapters.velociraptor.client import VelociraptorAdapter
+
+    adapter = VelociraptorAdapter(
+        os.environ.get("MAMORI_VRL_CONFIG", ""), org_id="", timeout=60, max_row=100
+    )
+    return adapter.run_vql(vql)
+
+
+def cmd_hunt(args: argparse.Namespace) -> int:
+    """v1.0: producto Hunt (lector, nivel 0) — investigar y correlacionar con
+    consultas Velociraptor de solo lectura y acotadas. Una consulta que
+    puede tocar el endpoint (hunt/collect/upload/exec/red, o sin alcance
+    explícito) NO se ejecuta: pasa a ser una acción de nivel 2 con
+    aprobación (denegar por defecto)."""
+    from mamori.agents.products import hunt_query_level
+    from mamori.core.audit import AuditLog
+    from mamori.core.case_graph import NODE_TYPE_ARTIFACT
+    from mamori.core.policy import PermissionLevel, ScopeRule
+
+    graph = CaseGraph(args.database)
+    # El caso debe existir: Hunt investiga dentro de un caso (denegar por
+    # defecto ante un caso inexistente).
+    if graph.get_case(args.case_id) is None:
+        print(f"❌ El caso no existe: {args.case_id}")
+        return 1
+    # Producto Hunt: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(_derived_audit(args.database), agent="hunt", profile="reader")
+    # Alcance explícito: sin él la consulta no está acotada (nivel 2).
+    scope_rules = [
+        ScopeRule(resource_type="host", resource_id=item) for item in args.scope
+    ]
+    # Nivel de la consulta: solo lectura y acotada → nivel 0; cualquier cosa
+    # que pueda tocar el endpoint → nivel 2 con aprobación (no se ejecuta).
+    level = hunt_query_level(args.vql, scope_rules)
+    if level != PermissionLevel.OBSERVE:
+        print(
+            "⛔ Esta consulta puede tocar el endpoint o no está acotada: "
+            "acción de nivel 2 con aprobación."
+        )
+        print("   Las consultas de solo lectura y acotadas se ejecutan en nivel 0 (Hunt).")
+        return 1
+    # Nivel 0: ejecutar la consulta de solo lectura.
+    try:
+        result = _run_hunt_vql(args.vql)
+    except PermissionError as e:
+        # Inalcanzable vía CLI (hunt_query_level ya filtró): defensa en
+        # profundidad — se deniega igual.
+        print(f"⛔ La consulta no es de solo lectura: {e}")
+        return 1
+    except ImportError as e:
+        print(f"❌ {e}")
+        return 1
+    except Exception as e:  # noqa: BLE001 — transporte/respuesta: denegar por defecto
+        print(f"❌ Error de Velociraptor: {e}")
+        return 1
+    # Hallazgo en el grafo del caso con procedencia completa (todo
+    # verificable: cada afirmación enlaza a evidencia; la consulta es la
+    # evidencia).
+    rows = result.get("rows") or []
+    node = graph.add_node(
+        NODE_TYPE_ARTIFACT,
+        {
+            "case_id": args.case_id,
+            "columns": result.get("columns") or [],
+            "row_count": len(rows),
+            "logs": result.get("logs") or [],
+        },
+        agent="hunt",
+        tool="velociraptor",
+        query=args.vql,
+    )
+    graph.add_edge(
+        node.id, args.case_id, "evidencia de", agent="hunt", tool="velociraptor"
+    )
+    # Rastro en el log firmado: la consulta hecha queda registrada.
+    audit.record("hunt", "hunt_query", target=args.case_id, detail=f"filas: {len(rows)}")
+    print(f"🔍 Hunt: {len(rows)} filas (consulta de solo lectura y acotada — nivel 0)")
+    return 0
+
+
+def cmd_harden(args: argparse.Namespace) -> int:
+    """v1.0: producto Harden (ingeniero, nivel 1) — redactar borradores
+    Sigma a partir de los hechos validados del caso. Nunca recibe el
+    binario ni sus cadenas en crudo: solo hechos ya validados (JSON con
+    procedencia). El borrador sale `status: test`: nada se despliega solo,
+    pasa a producción solo con tu aprobación y revisión humana."""
+    import yaml
+
+    from mamori.adapters.sigma import SigmaAdapter
+    from mamori.agents.engineer.agent import EngineerAgent, harden_facts_ok
+    from mamori.core.audit import AuditLog
+    from mamori.core.case_graph import NODE_TYPE_ALERT
+
+    graph = CaseGraph(args.database)
+    # Producto Harden: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(_derived_audit(args.database), agent="harden", profile="engineer")
+    if graph.get_case(args.case_id) is None:
+        print(f"❌ El caso no existe: {args.case_id}")
+        return 1
+    # Hechos validados del caso: nodos cuyo dato pasa la guarda (objeto JSON,
+    # sin binario). Harden no ve telemetría cruda: lo que no pasa la guarda
+    # no llega al modelo (denegar por defecto).
+    facts = [
+        n.data for n in graph.query_nodes(node_type=NODE_TYPE_ALERT) if harden_facts_ok(n.data)
+    ]
+    if not facts:
+        print(
+            "❌ Sin hallazgos validados: Harden solo recibe hechos ya validados "
+            "(JSON con procedencia)."
+        )
+        return 1
+    findings = "Hallazgos validados del caso:\n" + "".join(f + "\n" for f in facts)
+    llm = _build_llm(args)
+    if llm is None:
+        return 1
+    engineer = EngineerAgent(llm, graph, SigmaAdapter(), case_id=args.case_id)
+    # El borrador sale validado y con status: test (la tubería Engineer lo
+    # fuerza: nada se despliega solo).
+    try:
+        draft = engineer.draft_rule_from_findings("task_harden", findings)
+    except yaml.YAMLError as e:
+        print(f"❌ La respuesta del modelo no es YAML legible: {e}")
+        return 1
+    except TypeError as e:
+        print(f"❌ El modelo no devolvió una regla Sigma: {e}")
+        return 1
+    except ValueError as e:
+        print(f"❌ Regla inválida: {e}")
+        return 1
+    # Rastro en el log firmado: el borrador queda registrado.
+    audit.record(
+        "harden", "draft_rule", target=args.case_id, detail="borrador Sigma (status: test)"
+    )
+    print("📝 Borrador propuesto (status: test): nada se despliega solo.")
+    print("   Pasa a producción solo con tu aprobación y revisión humana.")
+    print(draft)
+    return 0
+
+
+def cmd_contain(args: argparse.Namespace) -> int:
+    """v1.0: producto Contain (responsable, nivel 2) — ejecutar una acción ya
+    aprobada con su identificador. Nunca acepta texto libre: solo el
+    identificador de un objeto de acción aprobado del grafo. Contain no
+    cambia el estado de un caso a «contenido» por sí solo: ejecuta la acción
+    aprobada y deja el rastro en el registro de auditoría (agente contain,
+    perfil responder)."""
+    import json as _json
+
+    from mamori.adapters.action import build_dry_run_registry
+    from mamori.agents.products import ContainAgent
+    from mamori.core.approval import ApprovalError, ApprovalGate
+    from mamori.core.audit import AuditLog
+    from mamori.core.case_graph import CaseNode
+    from mamori.core.policy import PermissionLevel, PolicyEngine, ScopeRule
+
+    graph = CaseGraph(args.database)
+    # La acción aprobada debe existir (denegar por defecto: sin identificador
+    # no hay nada que ejecutar).
+    with graph.session() as sess:
+        node = sess.query(CaseNode).filter_by(id=args.proposal_id).first()
+    if node is None:
+        print(f"❌ La acción aprobada no existe: {args.proposal_id}")
+        return 1
+    # El objeto de acción se lee del grafo (JSON con procedencia): Contain
+    # nunca lee texto libre.
+    try:
+        data = _json.loads(node.data)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or "target_type" not in data or "target_id" not in data:
+        print("❌ Propuesta ilegible: Contain solo ejecuta objetos de acción aprobados.")
+        return 1
+    # Clave del log firmado: secreto del operador vía entorno; nunca en el
+    # contexto del modelo.
+    audit_key = os.environ.get("MAMORI_AUDIT_KEY")
+    if not audit_key:
+        print("⚠️  MAMORI_AUDIT_KEY sin definir: el log queda encadenado pero sin firmar.")
+    audit = AuditLog(
+        args.audit_database,
+        signing_key=audit_key or None,
+        agent="contain",
+        profile="responder",
+    )
+    # contain es el comando de ejecución (invocación humana explícita): la
+    # puerta vuelve a comprobar estado aprobado, alcance explícito y ritmo.
+    # Sin alcance explícito la puerta rehúsa (denegar por defecto).
+    policy = PolicyEngine()
+    policy.level = PermissionLevel.ACT_APPROVED
+    for item in args.scope:
+        policy.add_scope(
+            ScopeRule(resource_type=data["target_type"], resource_id=item)
+        )
+    gate = ApprovalGate(
+        graph=graph, audit=audit, policy=policy, adapters=build_dry_run_registry()
+    )
+    try:
+        resultado = ContainAgent(gate).run(args.proposal_id)
+    except (ApprovalError, PermissionError) as e:
+        print(f"⛔ {e}")
+        return 1
+    print(f"⚡ Ejecutada (dry-run): {resultado['result']}")
+    print("🧾 Registrada en el log de auditoría (agente: contain, perfil: responder).")
+    return 0
+
+
+def cmd_audit_verify(args: argparse.Namespace) -> int:
+    """v1.0: verifica integridad y autenticidad de toda la cadena (las
+    entradas antiguas y las nuevas verifican igual: nada se reescribe) y
+    muestra cada entrada con su equivalencia de producto al leer."""
+    from mamori.core.audit import AuditLog
+
+    path = args.audit if args.audit else _derived_audit(args.database)
+    audit = AuditLog(path)
+    chain = audit.verify_chain()
+    entries = audit.entries()
+    print(f"🧾 Cadena de auditoría íntegra: {chain}")
+    if not entries:
+        print("ℹ️  Log vacío o inexistente: nada que verificar.")
+        if chain:
+            return 0
+        print("❌ Cadena rota: se detectaron entradas manipuladas o corruptas.")
+        return 1
+    print(f"📋 {len(entries)} entradas")
+    for e in entries:
+        # Equivalencia de producto al leer: los registros antiguos no se
+        # reescriben, sólo se traduce su presentación.
+        equiv = e.actor_equivalent
+        line = f"  #{e.seq} {e.actor}"
+        if equiv != e.actor:
+            line += f"→{equiv}"
+        line += f" {e.action}"
+        if e.agent:
+            line += f" [{e.agent}" + (f"/{e.profile}" if e.profile else "") + "]"
+        print(line)
+    if chain:
+        return 0
+    print("❌ Cadena rota: se detectaron entradas manipuladas o corruptas.")
+    return 1
+
+
 def _fetch_wazuh_alert(alert_id: str, host: str, user: str, password: str) -> dict[str, Any]:
     from mamori.adapters.cliente import WazuhAdapter
     adapter = WazuhAdapter(host, user=user, password=password)
@@ -341,6 +708,78 @@ def main():
     )
     sign_parser.add_argument("plugin_dir", help="Directorio del plugin (con plugin.json)")
 
+    # subcomando: watch (v1.0 — producto Watch: telemetría cruda y casos)
+    watch_parser = subparsers.add_parser(
+        "watch", help="Leer telemetría cruda y agrupar alertas en casos (v1.0)"
+    )
+    watch_parser.add_argument("--adapter", default="wazuh", help="Adaptador a usar (solo wazuh en v1.0)")
+    watch_parser.add_argument(
+        "--alert-id", dest="alert_ids", action="append", default=[],
+        help="ID de alerta Wazuh (repetible: todas se agrupan en un mismo caso)",
+    )
+    watch_parser.add_argument("--wazuh-host", default="localhost", help="Host de Wazuh")
+    watch_parser.add_argument("--wazuh-user", default="mamori", help="Usuario Wazuh")
+    watch_parser.add_argument("--wazuh-password", default="", help="Contraseña Wazuh")
+    watch_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    watch_parser.add_argument("--output", default=None, help="Directorio de salida para el informe")
+    watch_parser.add_argument("--scope", nargs="*", default=[], help="Hosts/cuentas en alcance")
+    watch_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    watch_parser.add_argument("--ollama-model", default="mistral")
+    watch_parser.add_argument("--openai-model", default="gpt-4o")
+
+    # subcomando: hunt (v1.0 — producto Hunt: consultas de solo lectura)
+    hunt_parser = subparsers.add_parser(
+        "hunt", help="Investigar y correlacionar con consultas de solo lectura (v1.0)"
+    )
+    hunt_parser.add_argument("--case", dest="case_id", required=True, help="Caso en el que investiga (debe existir)")
+    hunt_parser.add_argument("--vql", required=True, help="Consulta Velociraptor (VQL)")
+    hunt_parser.add_argument(
+        "--scope", nargs="*", default=[],
+        help="Alcance explícito (hosts): la consulta debe mencionarlo",
+    )
+    hunt_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+
+    # subcomando: harden (v1.0 — producto Harden: borradores Sigma)
+    harden_parser = subparsers.add_parser(
+        "harden", help="Redactar borradores Sigma desde hechos validados (v1.0)"
+    )
+    harden_parser.add_argument("--case", dest="case_id", required=True, help="Caso del que redacta (debe existir)")
+    harden_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    harden_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    harden_parser.add_argument("--ollama-model", default="mistral")
+    harden_parser.add_argument("--openai-model", default="gpt-4o")
+
+    # subcomando: contain (v1.0 — producto Contain: acción aprobada por id)
+    contain_parser = subparsers.add_parser(
+        "contain", help="Ejecutar una acción ya aprobada con su identificador (v1.0)"
+    )
+    contain_parser.add_argument(
+        "--proposal-id", dest="proposal_id", required=True,
+        help="Identificador de la acción aprobada (objeto del grafo, nunca texto)",
+    )
+    contain_parser.add_argument(
+        "--audit-database", default="audit.db", help="Path del log de auditoría firmado"
+    )
+    contain_parser.add_argument(
+        "--scope", nargs="*", default=[],
+        help="Alcance explícito: el objetivo de la acción debe estar dentro",
+    )
+    contain_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+
+    # subcomando: audit verify (v1.0 — integridad de la cadena firmada)
+    audit_parser = subparsers.add_parser(
+        "audit", help="Utilidades del log de auditoría (v1.0)"
+    )
+    audit_subparsers = audit_parser.add_subparsers(dest="audit_command")
+    verify_parser = audit_subparsers.add_parser(
+        "verify", help="Verificar la cadena firmada (v1.0)"
+    )
+    verify_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    verify_parser.add_argument(
+        "--audit", default=None,
+        help="Path directo del log (anula el derivado de --database)",
+    )
+
     args = parser.parse_args()
 
     if args.command == "triage":
@@ -349,6 +788,19 @@ def main():
         sys.exit(cmd_respond(args))
     elif args.command == "sign-plugin":
         sys.exit(cmd_sign_plugin(args))
+    elif args.command == "watch":
+        sys.exit(cmd_watch(args))
+    elif args.command == "hunt":
+        sys.exit(cmd_hunt(args))
+    elif args.command == "harden":
+        sys.exit(cmd_harden(args))
+    elif args.command == "contain":
+        sys.exit(cmd_contain(args))
+    elif args.command == "audit":
+        if getattr(args, "audit_command", None) == "verify":
+            sys.exit(cmd_audit_verify(args))
+        audit_parser.print_help()
+        sys.exit(1)
     else:
         parser.print_help()
         sys.exit(1)
