@@ -1,0 +1,1 @@
+"""Pruebas del framework Mamori."""

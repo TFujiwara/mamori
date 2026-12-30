@@ -1,0 +1,29 @@
+# deploy Docker Compose para Mamori v0.1
+
+```yaml
+version: "3.9"
+
+services:
+  mamori:
+    build: ..
+    environment:
+      - MAMORI_LLM_BACKEND=ollama
+      - MAMORI_OLLAMA_MODEL=mistral
+      - MAMORI_WAZUH_HOST=wazuh-manager
+      - MAMORI_WAZUH_USER=mamori
+      - MAMORI_WAZUH_PASSWORD=change-me
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    depends_on:
+      - wazuh-manager
+
+  wazuh-manager:
+    image: quay.io/wazuh/last-indexer:5.0.0
+    # Configurar Wazuh por separado (fuera del repositorio Mamori)
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ./ollama-models:/root/.ollama
+```

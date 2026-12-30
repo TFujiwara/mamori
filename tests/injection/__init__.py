@@ -1,0 +1,1 @@
+"""Tests de inyección de prompt desde datos hostiles."""

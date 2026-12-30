@@ -1,0 +1,1 @@
+"""Agente lector — nivel 0: solo lectura."""

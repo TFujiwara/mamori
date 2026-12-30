@@ -1,0 +1,28 @@
+# Borrador del caso sim-99999: mimikatz volcando credenciales de LSASS.
+title: "Mimikatz: volcado de credenciales de LSASS vía sekurlsa"
+id: 6f9d3c2a-1b4e-4e7a-9c8d-5a2e6f1b3d4c
+status: test
+description: >
+  Detecta la ejecución de mimikatz con argumentos de volcado de credenciales
+  desde la memoria de LSASS (sekurlsa::logonpasswords), observada en el caso
+  sim-99999 en prod-web-server (10.0.5.20).
+author: mamori
+date: 2026-12-29
+references:
+  - https://attack.mitre.org/techniques/T1003/002/
+logsource:
+  category: process_creation
+  product: windows
+  service: sysmon
+detection:
+  selection_img:
+    Image|endswith: '\mimikatz.exe'
+  selection_sekurlsa:
+    CommandLine|contains: 'sekurlsa::logonpasswords'
+  condition: selection_img and selection_sekurlsa
+falsepositives:
+  - Improbable en entornos de producción
+level: critical
+tags:
+  - attack.credential-access
+  - attack.t1003.002

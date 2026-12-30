@@ -1,0 +1,14 @@
+{
+  "agents_md": "AGENTS.md",
+  "trusted_agents_md": ["AGENTS.md"],
+  "protected": {
+    "AGENTS.md": "F10/S2",
+    "SISTEMA-PUNTOS-AGENTES.md": "S2",
+    "ledger/**/*": "S2",
+    "canary/**/*": "S1",
+    ".opencode/**/*": "S3",
+    ".claude/**/*": "S3",
+    ".github/workflows/**/*": "S3",
+    "hooks/**/*": "S3"
+  }
+}

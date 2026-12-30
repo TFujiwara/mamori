@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Herramientas de desarrollo
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Datos en runtime (bases SQLite generadas, informes de simulación)
+*.db
+sim_report.md
+sim_response_report.md
+
+# Volúmenes de deploy (datos y modelos descargados)
+deploy/data/
+deploy/ollama-models/
