@@ -81,6 +81,9 @@ a la red sin una decisión explícita del operador):
 blood run mamori.web.main
 ```
 
+La web vive en el runtime de Blood (el paquete Python es la referencia
+congelada del núcleo y la CLI: no incluye servidor web).
+
 Variables de entorno (opcionales, con defaults sensatos):
 
 | Variable | Default | Qué hace |
