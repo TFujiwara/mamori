@@ -12,7 +12,7 @@
 
 ```bash
 # Clona el repositorio
-git clone https://github.com/USERNAME/mamori.git
+git clone https://github.com/TFujiwara/mamori.git
 cd mamori
 
 # Crea el entorno virtual
