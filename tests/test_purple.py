@@ -16,9 +16,11 @@ from mamori.agents.engineer import EngineerAgent
 from mamori.core.case_graph import CaseGraph
 from mamori.llm.base import BaseLLM, LLMResult, Message
 from mamori.purple import (
+    CoverageMatrix,
     EngineerRuleDrafter,
     LabIsolationError,
     LabProbe,
+    ProposedRule,
     PurpleSession,
     RuleSetDetector,
     SyntheticEmulator,
@@ -140,7 +142,7 @@ class TestPurpleLoop:
         # T1003.002: hueco → borrador → alerta en re-emulación, sin FPs.
         mimi = matrix.rows["T1003.002"]
         assert mimi.executed and not mimi.detected
-        assert mimi.rule is not None and mimi.rule["status"] == "test"
+        assert mimi.rule is not None and mimi.rule.doc["status"] == "test"
         assert mimi.validated
 
         # T1055: sin telemetría → la regla no alerta → hueco honesto.
@@ -320,3 +322,38 @@ class TestPurpleInjection:
         # el evento inyectado: el hueco sigue siendo hueco.
         assert not row.validated
         assert row.rule is not None  # el borrador existe, pero no valida
+
+
+class TestCoverageRuleType:
+    """v1.0: la regla propuesta es una abstracción con tipo sigma|yara y la
+    tabla de cobertura lleva columna de tipo (espejo de coverage_tests.blood).
+    """
+
+    def test_la_columna_de_tipo_sale_sigma_o_yara(self):
+        doc = {"title": "regla de prueba", "status": "test"}
+        # Fila sigma: la columna de tipo sale con el tipo de la regla.
+        m = CoverageMatrix()
+        m.record_rule("T1003.002", ProposedRule(rule_type="sigma", doc=doc))
+        md = m.to_markdown()
+        assert "| Tipo |" in md
+        assert "| sigma |" in md
+        # Fila yara: mismo canal, otro tipo.
+        m2 = CoverageMatrix()
+        m2.record_rule(
+            "AML.T0051", ProposedRule(rule_type="yara", doc={"title": "borrador yara"})
+        )
+        assert "| yara |" in m2.to_markdown()
+        # Sin regla propuesta: el tipo sale como guión (no se inventa).
+        m3 = CoverageMatrix()
+        m3.record_execution("T1055", "Process Injection")
+        md3 = m3.to_markdown()
+        assert "T1055" in md3
+        assert "| — |" in md3
+
+    def test_rule_title_se_le_del_documento(self):
+        m = CoverageMatrix()
+        m.record_rule(
+            "T1003", ProposedRule(rule_type="sigma", doc={"title": "lsass dump"})
+        )
+        assert m.rows["T1003"].rule_title == "lsass dump"
+        assert m.rows["T1003"].rule.rule_type == "sigma"

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mamori.adapters.sigma import SigmaAdapter
-from mamori.purple.coverage import CoverageMatrix
+from mamori.purple.coverage import CoverageMatrix, ProposedRule
 from mamori.purple.detection import DetectionBackend, rule_matches
 from mamori.purple.drafting import RuleDrafter
 from mamori.purple.emulator import EmulatorBackend, Technique
@@ -109,7 +109,9 @@ class PurpleSession:
             if self.sigma.validate(rule) or rule.get("status") != "test":
                 gap.notes.append("borrador rechazado (inválido o no 'test')")
                 continue
-            matrix.record_rule(gap.technique_id, rule)
+            # La tubería v1.0: el borrador sale tipado (sigma|yara); el runner
+            # purple redacta Sigma, por eso el tipo es "sigma".
+            matrix.record_rule(gap.technique_id, ProposedRule(rule_type="sigma", doc=rule))
             drafted.append((technique, rule))
 
         # ── Fase 4: validación (re-emulación + control de falsos positivos) ──

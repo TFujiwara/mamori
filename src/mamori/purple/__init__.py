@@ -8,7 +8,7 @@ Opcional y fuera del núcleo (el núcleo nunca lo importa). Salvaguardas:
   (Atomic Red Team, Caldera, ARTEX) son dependencias externas aparte.
 """
 
-from mamori.purple.coverage import CoverageMatrix, CoverageRow
+from mamori.purple.coverage import CoverageMatrix, CoverageRow, ProposedRule
 from mamori.purple.detection import DetectionBackend, RuleSetDetector, rule_matches
 from mamori.purple.drafting import EngineerRuleDrafter, RuleDrafter, TemplateRuleDrafter
 from mamori.purple.emulator import EmulatorBackend, SyntheticEmulator, Technique, TechniqueExecution
@@ -24,6 +24,7 @@ __all__ = [
     "IsolationReport",
     "LabIsolationError",
     "LabProbe",
+    "ProposedRule",
     "PurpleReport",
     "PurpleSession",
     "RuleDrafter",
