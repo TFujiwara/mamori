@@ -105,13 +105,17 @@ Fuera del núcleo: el núcleo nunca lo importa. Vive en `src/mamori/purple/`.
    encuentra es un hueco de visibilidad honesto.
 4. **Ingeniería**: por cada hueco se redacta un borrador Sigma
    (`TemplateRuleDrafter` o vía `EngineerAgent`). Todo sale `status: test`;
-   nada se autonomina en `rules/` — pasa a producción solo con revisión humana.
+   las reglas son borradores supervisados — pasan a producción solo con tu
+   aprobación y revisión humana.
 5. **Validación**: re-emulación con la regla activa + control de falsos
    positivos sobre el entorno limpio (línea base sin ataque).
 6. **Matriz de cobertura**: ejecutada / detectada / regla propuesta / validada,
    exportable a Markdown.
 
 ## Seguridad por diseño
+
+Mamori es una herramienta supervisada: propone y una persona decide cada
+acción de nivel 2. El nivel 3 existe, pero viene apagado.
 
 - La telemetría es un dato hostil
 - Lectura y acción están separadas físicamente
