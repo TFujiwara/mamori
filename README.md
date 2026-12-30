@@ -1,5 +1,5 @@
 ![Mamori (守り)](mamori_principal_transparent.png)
-
+---
 Framework defensivo multiagente con separación estricta entre lectura y acción.
 
 Este repo es la **versión Python** de Mamori: referencia congelada v1.0.0
