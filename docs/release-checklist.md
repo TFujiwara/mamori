@@ -38,10 +38,22 @@ del autor antes del primer commit público.
 
 - [ ] **Identidad de GitHub y dominio:** en GitHub ya existen varios
       proyectos "mamori" (bajo otros dueños: rbah31, OTA-EITA, xavidop,
-      mamori-io, hayderali1) — `github.com/TU_USUARIO/mamori` depende de que
-      tu usuario esté libre. `mamori.io` lo ocupa un vendor comercial de PAM;
-      `mamori.dev` resuelve pero sin página visible (no se puede confirmar
-      disponibilidad). Decide dominio y correo de contacto.
+      mamori-io, hayderali1, datenwissenschaften) — entre ellos un benchmark
+      académico **MAMORI** (IEEE) sobre inyección de prompt indirecta en
+      agentes LLM: el mismo tema que la batería de inyección del framework,
+      colisión conceptual directa. `github.com/TU_USUARIO/mamori` depende de
+      que tu usuario esté libre (el usuario `mamori` ya está registrado en
+      GitHub, aunque sin repositorios). `mamori.io` lo ocupa un vendor
+      comercial de PAM/Zero Trust (desde 2019, con capa «PAM for AI»);
+      `mamori.xyz` (whitepaper de smart contracts) y un proyecto homónimo en
+      DevPost también existen; `mamori.dev` resuelve pero sin página visible
+      (no se puede confirmar disponibilidad). Decide dominio y correo de
+      contacto.
+- [ ] **Batería de inyección contra modelo real:** la batería obligatoria
+      (`tests/injection/`, espejo en `src/mamori/injection/`) corre con LLM
+      de prueba determinista; el entorno de desarrollo **no tiene Ollama
+      instalado** (comprobado 2026-12-30), así que la batería contra un
+      modelo real queda pendiente de entorno con Ollama u OpenAI activo.
 - [ ] **Rellenar placeholders de SECURITY.md:** el email de contacto
       (`security@mamori.dev`) y el `USERNAME` de GitHub son marcadores;
       depende de la decisión de dominio/usuario de arriba.
