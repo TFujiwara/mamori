@@ -1,4 +1,4 @@
-# Mamori (守り)
+![Mamori (守り)](mamori_principal_transparent.png)
 
 Framework defensivo multiagente con separación estricta entre lectura y acción.
 
