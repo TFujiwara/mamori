@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 # Mapeo simplificado para v0.1: keywords → técnica ATT&CK
 TECHNIQUE_MAP: dict[str, dict[str, str]] = {
     "credential dumping": {
@@ -97,3 +99,24 @@ def map_mitre(text: str) -> list[dict[str, str]]:
             detected.append({**technique, "keyword": keyword, "confidence": "medium"})
 
     return detected
+
+
+@dataclass(frozen=True)
+class MitreEntry:
+    """Entrada del mapa de keywords: keyword → técnica ATT&CK."""
+
+    keyword: str
+    technique_id: str
+    name: str
+
+
+def technique_map() -> list[MitreEntry]:
+    """Tabla de mapeo como entradas tipadas (orden = ``TECHNIQUE_MAP``).
+
+    Fuente única de verdad: la tabla se deriva de ``TECHNIQUE_MAP`` para
+    que el mapa v0.1 y el corpus verificado (``mitre_data``) no diverjan.
+    """
+    return [
+        MitreEntry(keyword=k, technique_id=v["technique_id"], name=v["name"])
+        for k, v in TECHNIQUE_MAP.items()
+    ]

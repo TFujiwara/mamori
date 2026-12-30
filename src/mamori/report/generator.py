@@ -7,12 +7,40 @@ from pathlib import Path
 from typing import Any
 
 from mamori.core.case_graph import NODE_TYPE_ACTION, CaseGraph, CaseNode
+from mamori.report.mitre_data import (
+    ORIGIN_RULE,
+    UNMAPPED,
+    MitreCorpusSet,
+    map_verified,
+)
+
+
+def corpus_header(corpus: MitreCorpusSet | None) -> str:
+    """Línea de procedencia del corpus para la sección de mapeo: versión
+    fijada de cada corpus cargado, o aviso de que no hay corpus (todo
+    «sin mapear»)."""
+    if corpus is None:
+        return "Corpus MITRE no cargado: sin verificación — todo «sin mapear»."
+    ca, ct = corpus.attack, corpus.atlas
+    if ca is not None and ct is not None:
+        return f"Corpus: ATT&CK {ca.version} + ATLAS {ct.version} (verificados por checksum)"
+    if ca is not None:
+        return f"Corpus: ATT&CK {ca.version} (ATLAS no disponible — sin verificar)"
+    if ct is not None:
+        return f"Corpus: ATLAS {ct.version} (ATT&CK no disponible — sin verificar)"
+    return "Corpus MITRE no disponible: sin verificación — todo «sin mapear»."
 
 
 class ReportGenerator:
     """Genera un informe Markdown donde cada afirmación enlaza a evidencia."""
 
-    def generate(self, case_id: str, graph: CaseGraph, audit: Any = None) -> str:
+    def generate(
+        self,
+        case_id: str,
+        graph: CaseGraph,
+        audit: Any = None,
+        corpus: MitreCorpusSet | None = None,
+    ) -> str:
         case_node = graph.get_case(case_id)
         if not case_node:
             return f"## Error: Caso {case_id} no encontrado"
@@ -36,6 +64,30 @@ class ReportGenerator:
             lines.extend(self._format_node(node, graph))
 
         lines.extend(self._format_actions(nodes, audit))
+
+        # Mapeo MITRE: cada hallazgo contra los corpora verificados por
+        # checksum. Sin correspondencia verificada (o sin corpus), «sin
+        # mapear» (denegar por defecto: no se afirma mappings no verificados).
+        lines.extend(["", "## Mapeo MITRE", "", corpus_header(corpus), ""])
+        for node in nodes:
+            if node.node_type in ("case", NODE_TYPE_ACTION):
+                continue
+            matches = map_verified(node.data, corpus)
+            if not matches:
+                lines.append(f"- [{node.node_type}]({node.id}) → {UNMAPPED}")
+            else:
+                for m in matches:
+                    origin = f"{m.source} {m.version} — {m.origin}"
+                    if m.origin == ORIGIN_RULE:
+                        lines.append(
+                            f"- [{node.node_type}]({node.id}) → **{m.technique_id}** "
+                            f"{m.name} ({origin} («{m.keyword}»))"
+                        )
+                    else:
+                        lines.append(
+                            f"- [{node.node_type}]({node.id}) → **{m.technique_id}** "
+                            f"{m.name} ({origin}) (keyword «{m.keyword}»)"
+                        )
 
         lines.extend(["", "## Cadena de evidencia", "", ""])
         for node in nodes:

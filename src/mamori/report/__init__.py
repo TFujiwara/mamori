@@ -1,6 +1,50 @@
 """Informes Markdown con evidencias enlazadas al grafo del caso."""
 
 from mamori.report.generator import ReportGenerator
-from mamori.report.mitre import TECHNIQUE_MAP, map_mitre
+from mamori.report.mitre import TECHNIQUE_MAP, MitreEntry, map_mitre, technique_map
+from mamori.report.mitre_data import (
+    ORIGIN_INFERRED,
+    ORIGIN_RULE,
+    UNMAPPED,
+    MitreCorpus,
+    MitreCorpusSet,
+    MitreDataBad,
+    MitreDataChecksum,
+    MitreDataError,
+    MitreDataMissing,
+    Technique,
+    VerifiedMatch,
+    atlas_technique_map,
+    corpus_default,
+    corpus_load,
+    corpus_lookup,
+    map_sigma_tags,
+    map_verified,
+    sigma_rule_tags,
+)
 
-__all__ = ["TECHNIQUE_MAP", "ReportGenerator", "map_mitre"]
+__all__ = [
+    "ORIGIN_INFERRED",
+    "ORIGIN_RULE",
+    "TECHNIQUE_MAP",
+    "UNMAPPED",
+    "MitreCorpus",
+    "MitreCorpusSet",
+    "MitreDataBad",
+    "MitreDataChecksum",
+    "MitreDataError",
+    "MitreDataMissing",
+    "MitreEntry",
+    "ReportGenerator",
+    "Technique",
+    "VerifiedMatch",
+    "atlas_technique_map",
+    "corpus_default",
+    "corpus_load",
+    "corpus_lookup",
+    "map_mitre",
+    "map_sigma_tags",
+    "map_verified",
+    "sigma_rule_tags",
+    "technique_map",
+]
