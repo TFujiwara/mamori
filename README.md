@@ -71,6 +71,32 @@ completa en [`docs/cli.md`](docs/cli.md).
 | `mamori respond` | — (v0.4) | Propuesta de respuesta con aprobación humana |
 | `mamori sign-plugin` | — (v1.0) | Firma manifiestos de plugins |
 
+## Interfaz web (v1.0)
+
+Mamori sirve una interfaz local (SPA estática) y una API JSON viva sobre el
+mismo núcleo que la CLI, con bind a `127.0.0.1` (la interfaz nunca se expone
+a la red sin una decisión explícita del operador):
+
+```bash
+blood run mamori.web.main
+```
+
+Variables de entorno (opcionales, con defaults sensatos):
+
+| Variable | Default | Qué hace |
+|----------|---------|----------|
+| `MAMORI_DB` | `mamori.db` | Ruta del grafo JSONL (el mismo archivo que la CLI) |
+| `MAMORI_AUDIT_KEY` | (sin firma) | Clave del log firmado (la misma de la CLI) |
+| `MAMORI_PORT` | `8765` | Puerto local |
+| `MAMORI_UI` | `./src/mamori/web/ui` | Directorio de la interfaz |
+
+La web **aprueba y deniega** decisiones de nivel 2: identidad humana
+obligatoria (ni modelos ni modos automáticos), decisión registrada en el log
+firmado con la acción exacta y su hash. La **ejecución** queda en la CLI
+(`mamori contain`): alcance explícito y límite de ritmo. La interfaz no
+muestra comandos ni salidas de terminal; los comandos viven en la CLI y en
+[`docs/cli.md`](docs/cli.md).
+
 ## Roadmap
 
 | Versión | Estado | Contenido |
@@ -80,7 +106,7 @@ completa en [`docs/cli.md`](docs/cli.md).
 | v0.3 | ✅ | Detecciones: motor Sigma + agente de detecciones |
 | v0.4 | ✅ | Respuesta con aprobación humana: registro explícito, log firmado |
 | v0.5 | ✅ | Modo purple: emulación en laboratorio aislado + matriz de cobertura |
-| v1.0 | ✅ | Versión estable: plugins firmados (HMAC-SHA256), guía de adaptadores |
+| v1.0 | ✅ | Versión estable: plugins firmados (HMAC-SHA256), guía de adaptadores, interfaz web local con API viva |
 
 ## Plugins firmados (v1.0)
 
