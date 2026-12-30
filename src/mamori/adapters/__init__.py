@@ -11,14 +11,40 @@ from mamori.adapters.cliente import BaseAdapter, WazuhAdapter
 from mamori.adapters.opensearch import OpenSearchAdapter
 from mamori.adapters.sigma import SigmaAdapter
 from mamori.adapters.velociraptor import VelociraptorAdapter
+from mamori.adapters.yara import (
+    FixedYaraEngine,
+    LegitFile,
+    ScanLimits,
+    YaraBadRule,
+    YaraEngine,
+    YaraEngineError,
+    YaraError,
+    YaraFalsePositive,
+    default_scan_limits,
+    propose_yara_rule,
+    scan_params_ok,
+    validate_yara_rule,
+)
 
 __all__ = [
     "ActionAdapter",
     "BaseAdapter",
     "DryRunActionAdapter",
+    "FixedYaraEngine",
+    "LegitFile",
     "OpenSearchAdapter",
+    "ScanLimits",
     "SigmaAdapter",
     "VelociraptorAdapter",
     "WazuhAdapter",
+    "YaraBadRule",
+    "YaraEngine",
+    "YaraEngineError",
+    "YaraError",
+    "YaraFalsePositive",
     "build_dry_run_registry",
+    "default_scan_limits",
+    "propose_yara_rule",
+    "scan_params_ok",
+    "validate_yara_rule",
 ]

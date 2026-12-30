@@ -49,6 +49,18 @@ ACTION_REGISTRY: dict[str, ActionSpec] = {
         "enable_account", "disable_account", "account",
         "Habilitar de nuevo una cuenta deshabilitada",
     ),
+    # Escanear con YARA en endpoints es nivel 2: toca el endpoint, así que
+    # exige aprobación, alcance limitado (un host o un grupo del caso) y
+    # tope de CPU y de tiempo explícitos (scan_params_ok).
+    "yara_scan": ActionSpec(
+        "yara_scan", "yara_scan_cancel", "host",
+        "Escanear un host con YARA (tope de CPU y de tiempo explícito; "
+        "alcance limitado a un host o grupo del caso)",
+    ),
+    "yara_scan_cancel": ActionSpec(
+        "yara_scan_cancel", "yara_scan", "host",
+        "Cancelar un escaneo YARA en curso en un host",
+    ),
 }
 
 
