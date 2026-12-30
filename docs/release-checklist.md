@@ -23,17 +23,29 @@ del autor antes del primer commit público.
       acción (nivel 2) y publicación como plugin firmado.
 - [x] **Log de auditoría firmado** (HMAC-SHA256) y acciones reversibles con
       aprobación humana registrada.
+- [x] **Repositorio git inicializado** (rama `main`, commit inicial + tag
+      `v1.0.0`). Escaneo de secretos del árbol de trabajo **antes del primer
+      commit**: limpio (sin claves, tokens, `.env`, claves privadas ni bases
+      de datos; el `.gitignore` excluye runtime y cachés).
+- [x] **Disponibilidad del nombre en PyPI:** `mamori` **no está registrado**
+      (comprobado vía API de PyPI, 2026-12-30). Alternativa libre:
+      `mamori-blue`.
 
 ## Pendiente (decisión del autor)
 
-- [ ] **Nombre y disponibilidad:** comprobar "mamori" en GitHub, PyPI y
-      dominio antes de publicar.
-- [ ] **Escaneo de secretos del historial:** el proyecto aún no es un
-      repositorio git; al inicializarlo, escanear el historial en busca de
-      secretos antes del primer push público.
+- [ ] **Identidad de GitHub y dominio:** en GitHub ya existen varios
+      proyectos "mamori" (bajo otros dueños: rbah31, OTA-EITA, xavidop,
+      mamori-io, hayderali1) — `github.com/TU_USUARIO/mamori` depende de que
+      tu usuario esté libre. `mamori.io` lo ocupa un vendor comercial de PAM;
+      `mamori.dev` resuelve pero sin página visible (no se puede confirmar
+      disponibilidad). Decide dominio y correo de contacto.
 - [ ] **Rellenar placeholders de SECURITY.md:** el email de contacto
-      (`security@mamori.dev`) y el `USERNAME` de GitHub son marcadores.
+      (`security@mamori.dev`) y el `USERNAME` de GitHub son marcadores;
+      depende de la decisión de dominio/usuario de arriba.
+- [ ] **Identidad de git:** el commit inicial usa una identidad local de
+      marcador (`Mamori (identidad pendiente de autor)`). Antes del primer
+      push: `git config user.name/user.email` con tu identidad real y
+      `git commit --amend --reset-author --no-edit` (repo local, sin remoto:
+      reversible).
 - [ ] **Licencia:** el proyecto declara Apache-2.0 (LICENSE); el documento de
       diseño la deja como decisión pendiente del autor frente a AGPL-3.0.
-- [ ] **Etiqueta de versión:** publicar `v1.0.0` (pyproject y
-      `mamori.__version__ ya en 1.0.0`) con las advertencias del README.
