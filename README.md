@@ -54,6 +54,23 @@ interactiva; la ejecución exige nivel 2 activado explícitamente con
 (HMAC-SHA256). El adaptador de referencia es dry-run: EDR/firewall/identidad
 reales son integración de la organización.
 
+## Línea de comandos (v1.0)
+
+Mamori es una herramienta **supervisada**: propone y una persona decide cada
+acción de nivel 2. El nivel 3 existe, pero viene apagado. Documentación
+completa en [`docs/cli.md`](docs/cli.md).
+
+| Comando | Producto (perfil, nivel) | Qué hace |
+|---------|--------------------------|----------|
+| `mamori watch` | Watch (lector, 0) | Lee telemetría cruda y agrupa alertas en casos |
+| `mamori hunt` | Hunt (lector, 0) | Investiga con consultas de solo lectura y acotadas |
+| `mamori harden` | Harden (ingeniero, 1) | Redacta borradores Sigma desde hechos validados (`status: test`) |
+| `mamori contain` | Contain (responsable, 2) | Ejecuta una acción ya aprobada, con su identificador |
+| `mamori audit verify` | — | Verifica la cadena firmada (antiguas y nuevas verifican igual) |
+| `mamori triage` | — (v0.1) | Triaje de alertas Wazuh con informe y evidencias |
+| `mamori respond` | — (v0.4) | Propuesta de respuesta con aprobación humana |
+| `mamori sign-plugin` | — (v1.0) | Firma manifiestos de plugins |
+
 ## Roadmap
 
 | Versión | Estado | Contenido |
