@@ -71,7 +71,14 @@ class AuditEntry(Base):
 
 
 def _hash(entry: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+    """Serialización canónica compartida con Blood (`core/audit.blood`):
+    JSON compacto (separadores `,`/`:`), orden de inserción (sin `sort_keys`),
+    `null` para None y UTF-8 crudo (sin escape \\uXXXX). Las dos versiones
+    hashean los mismos bytes: un registro firmado por una lo verifica la otra
+    (prueba cruzada de interoperabilidad, tests/test_audit_interop.py)."""
+    return hashlib.sha256(
+        json.dumps(entry, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
 
 
 def _sign(key: bytes, entry_hash: str) -> str:

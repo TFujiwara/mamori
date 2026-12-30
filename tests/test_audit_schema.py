@@ -43,7 +43,8 @@ def test_entrada_legacy_conserva_su_payload_historico():
                 "approver": None,
                 "prev": "0" * 64,
             },
-            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
         ).encode()
     ).hexdigest()
     assert e.entry_hash == expected
@@ -71,7 +72,8 @@ def test_esquema_2_guarda_agente_concreto_y_perfil():
                 "approver": None,
                 "prev": "0" * 64,
             },
-            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
         ).encode()
     ).hexdigest()
     assert e.entry_hash == expected
