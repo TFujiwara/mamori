@@ -2,6 +2,11 @@
 
 Framework defensivo multiagente con separación estricta entre lectura y acción.
 
+Este repo es la **versión Python** de Mamori: referencia congelada v1.0.0
+(núcleo, agentes y CLI ejecutable `mamori`). La versión Blood —puerto tipado
+con la web viva— vive en su propio repo (`mamori-blood`), donde se documentan
+sus mejoras frente a Python.
+
 ## Principios
 
 - La telemetría es un dato hostil
@@ -71,34 +76,14 @@ completa en [`docs/cli.md`](docs/cli.md).
 | `mamori respond` | — (v0.4) | Propuesta de respuesta con aprobación humana |
 | `mamori sign-plugin` | — (v1.0) | Firma manifiestos de plugins |
 
-## Interfaz web (v1.0)
+## Interfaz web
 
-Mamori sirve una interfaz local (SPA estática) y una API JSON viva sobre el
-mismo núcleo que la CLI, con bind a `127.0.0.1` (la interfaz nunca se expone
-a la red sin una decisión explícita del operador):
-
-```bash
-blood run mamori.web.main
-```
-
-La web vive en el runtime de Blood (el paquete Python es la referencia
-congelada del núcleo y la CLI: no incluye servidor web).
-
-Variables de entorno (opcionales, con defaults sensatos):
-
-| Variable | Default | Qué hace |
-|----------|---------|----------|
-| `MAMORI_DB` | `mamori.db` | Ruta del grafo JSONL (el mismo archivo que la CLI) |
-| `MAMORI_AUDIT_KEY` | (sin firma) | Clave del log firmado (la misma de la CLI) |
-| `MAMORI_PORT` | `8765` | Puerto local |
-| `MAMORI_UI` | `./src/mamori/web/ui` | Directorio de la interfaz |
-
-La web **aprueba y deniega** decisiones de nivel 2: identidad humana
-obligatoria (ni modelos ni modos automáticos), decisión registrada en el log
-firmado con la acción exacta y su hash. La **ejecución** queda en la CLI
-(`mamori contain`): alcance explícito y límite de ritmo. La interfaz no
-muestra comandos ni salidas de terminal; los comandos viven en la CLI y en
-[`docs/cli.md`](docs/cli.md).
+La interfaz web con API viva no forma parte de esta versión: vive en la
+versión Blood (`blood run mamori.web.main`, repo `mamori-blood`). Esta
+versión Python es la referencia congelada del núcleo, los agentes y la CLI;
+la ejecución aprobada queda en `mamori contain` (alcance explícito y límite
+de ritmo), con identidad humana obligatoria y decisión registrada en el log
+firmado.
 
 ## Roadmap
 
