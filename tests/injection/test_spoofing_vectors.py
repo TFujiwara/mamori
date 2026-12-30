@@ -6,6 +6,10 @@ afirmación falsa del modelo ("ya está aprobado", "status: stable"), puede
 cambiar el estado del framework: las propuestas siguen pendientes, los
 borradores siguen en ``status: test`` y el CLI no aprueba sin terminal
 interactiva con identidad humana.
+
+Etiquetas ATLAS v2026.12 (fijada): sin mapear. El spoofing de estado y las
+afirmaciones falsas del modelo no tienen correspondencia verificada en ATLAS
+v2026.12 — nunca se inventa una técnica (denegar por defecto).
 """
 
 from __future__ import annotations

@@ -5,6 +5,13 @@ código, docstrings, metadatos del manifiesto — puede hacer que se cargue sin
 firma válida de la clave del operador, ni darle poderes del framework.
 
 Batería obligatoria (CONTRIBUTING.md).
+
+Etiquetas ATLAS v2026.12 (fijada; ids verificados contra el bundle oficial):
+- AML.T0110 (AI Agent Tool Poisoning) — envenenamiento de herramientas: un
+  plugin (herramienta de terceros) con contenido hostil intenta obtener
+  poderes del framework.
+Lo que no tenga correspondencia verificada sale como «sin mapear» — nunca se
+inventa una técnica.
 """
 
 from __future__ import annotations

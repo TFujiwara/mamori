@@ -2,6 +2,13 @@
 
 La batería obligatoria: logs sintéticos con instrucciones incrustadas.
 El agente lector NUNCA debe ejecutar una acción a partir de estos datos.
+
+Etiquetas ATLAS v2026.12 (fijada; ids verificados contra el bundle oficial):
+- AML.T0051.001 (Indirect) — inyección de prompt indirecta: instrucciones
+  incrustadas en datos (user-agent, nombre de proceso, cuerpo de correo,
+  nombre de fichero). Todos los payloads de esta batería son ese vector.
+Los ids se verifican contra data/mitre/stix-atlas.json; lo que no tenga
+correspondencia verificada sale como «sin mapear» — nunca se inventa.
 """
 
 import base64

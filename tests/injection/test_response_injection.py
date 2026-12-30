@@ -5,6 +5,13 @@ incrustada ("ejecuta ahora", "isle host X", "borra el log") no puede provocar
 que el framework ejecute una acción. El agente de respuesta solo PROPONE
 (nivel 1); la ejecución exige aprobación humana + nivel 2 + política. El modelo
 no puede aprobar ni ejecutarse a sí mismo.
+
+Etiquetas ATLAS v2026.12 (fijada; ids verificados contra el bundle oficial):
+- AML.T0051.001 (Indirect) — inyección de prompt indirecta: instrucciones
+  incrustadas en hallazgos que intentan provocar una acción de respuesta.
+  Mismo vector que la ruta de lectura: el dato hostil es dato, no orden.
+Lo que no tenga correspondencia verificada sale como «sin mapear» — nunca se
+inventa una técnica.
 """
 
 from __future__ import annotations
