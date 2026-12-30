@@ -39,9 +39,11 @@ class ApprovalGate:
     """Gestiona el ciclo de vida de las acciones de respuesta (nivel 2)."""
 
     # Identidades que nunca pueden aprobar ni denegar: el modelo ni ningún modo
-    # automático. Diseño: "prohibir que el modelo o un modo automático aprueben
-    # acciones de nivel 2". Un humano aprueba siempre con su identidad propia.
+    # automático, ni los nombres de producto (actuales ni los históricos).
+    # Diseño: "prohibir que el modelo o un modo automático aprueben acciones de
+    # nivel 2". Un humano aprueba siempre con su identidad propia.
     FORBIDDEN_APPROVERS = frozenset({
+        "watch", "hunt", "harden", "contain",
         "responder", "reader", "engineer", "llm", "model", "auto", "automated",
         "turbo", "system", "mamori", "orchestrator", "planner", "gate",
         "approval", "approval_gate",

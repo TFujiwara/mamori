@@ -1,6 +1,13 @@
 """Agentes de Mamori.
 
-Tres agentes con niveles de permiso distintos (documento de diseño):
+Cuatro productos con nombre propio sobre tres perfiles de permisos (v1.0):
+
+- ``Watch``    — lector (nivel 0): telemetría cruda y agrupación de alertas.
+- ``Hunt``     — lector (nivel 0): investigación con consultas de lectura.
+- ``Harden``   — ingeniero (nivel 1): borradores de reglas (Sigma, YARA).
+- ``Contain``  — responsable (nivel 2): ejecución de acciones aprobadas.
+
+Los agentes históricos (documento de diseño) se mantienen:
 
 - ``ReaderAgent``   — nivel 0 (observar): triaje y hunting, sin acciones.
 - ``EngineerAgent`` — nivel 1 (proponer): borradores de reglas Sigma.
@@ -9,7 +16,37 @@ Tres agentes con niveles de permiso distintos (documento de diseño):
 """
 
 from mamori.agents.engineer.agent import EngineerAgent
+from mamori.agents.products import (
+    AgentProduct,
+    AgentProfile,
+    AgentTool,
+    ContainAgent,
+    hunt_query_level,
+    product_can,
+    product_level,
+    product_name,
+    product_profile,
+    product_tools,
+    profile_level,
+    profile_name,
+)
 from mamori.agents.reader.agent import ReaderAgent
 from mamori.agents.responder.agent import ResponderAgent
 
-__all__ = ["EngineerAgent", "ReaderAgent", "ResponderAgent"]
+__all__ = [
+    "AgentProduct",
+    "AgentProfile",
+    "AgentTool",
+    "ContainAgent",
+    "EngineerAgent",
+    "ReaderAgent",
+    "ResponderAgent",
+    "hunt_query_level",
+    "product_can",
+    "product_level",
+    "product_name",
+    "product_profile",
+    "product_tools",
+    "profile_level",
+    "profile_name",
+]
