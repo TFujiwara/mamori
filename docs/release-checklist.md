@@ -30,6 +30,9 @@ del autor antes del primer commit público.
 - [x] **Disponibilidad del nombre en PyPI:** `mamori` **no está registrado**
       (comprobado vía API de PyPI, 2026-12-30). Alternativa libre:
       `mamori-blue`.
+- [x] **Licencia decidida: AGPL-3.0-or-later** (decisión del autor,
+      2026-12-30; el documento de diseño la dejaba abierta frente a
+      Apache-2.0). LICENSE actualizada con el texto oficial de la FSF.
 
 ## Pendiente (decisión del autor)
 
@@ -47,5 +50,3 @@ del autor antes del primer commit público.
       push: `git config user.name/user.email` con tu identidad real y
       `git commit --amend --reset-author --no-edit` (repo local, sin remoto:
       reversible).
-- [ ] **Licencia:** el proyecto declara Apache-2.0 (LICENSE); el documento de
-      diseño la deja como decisión pendiente del autor frente a AGPL-3.0.

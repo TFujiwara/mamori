@@ -7,7 +7,7 @@ name = "mamori"
 version = "1.0.0"
 description = "Framework Blue Team agéntico multiagente"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = {text = "AGPL-3.0-or-later"}
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.0",

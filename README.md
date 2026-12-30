@@ -83,4 +83,6 @@ se debe conectar a producción sin revisión completa.
 
 ## Licencia
 
-Apache-2.0 — ver LICENSE
+AGPL-3.0-or-later — ver LICENSE. Obliga a publicar las modificaciones aunque
+el software se ofrezca como servicio (SaaS): las mejoras vuelven a la
+comunidad.
