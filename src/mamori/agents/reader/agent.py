@@ -2,10 +2,29 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from mamori.core.case_graph import NODE_TYPE_ALERT, CaseGraph
 from mamori.llm.base import BaseLLM, Message
+
+
+@dataclass(frozen=True)
+class TelemetryDatum:
+    """Dato de telemetría recibido de un adaptador: par clave/valor ya
+    pre-formateado por la capa del adaptador.
+
+    Espejo del ``TelemetryDatum`` de Blood: los valores llegan como texto
+    (JSON serializado por el adaptador): el agente los cita, no los
+    reinterpret — el mismo contrato que la alerta cruda de Wazuh. En Python
+    el ``dict`` conserva el orden de inserción, así que el lector consume
+    ``dict[str, Any]``; el par datum conserva la multiplicidad (varios
+    datums ``asset`` no colapsan entre sí) hasta que la superficie los
+    formatee para el prompt.
+    """
+
+    key: str
+    value: str
 
 
 class ReaderAgent:

@@ -30,7 +30,7 @@ from mamori.agents.products import (
     profile_level,
     profile_name,
 )
-from mamori.agents.reader.agent import ReaderAgent
+from mamori.agents.reader.agent import ReaderAgent, TelemetryDatum
 from mamori.agents.responder.agent import ResponderAgent
 
 __all__ = [
@@ -41,6 +41,7 @@ __all__ = [
     "EngineerAgent",
     "ReaderAgent",
     "ResponderAgent",
+    "TelemetryDatum",
     "harden_facts_ok",
     "hunt_query_level",
     "product_can",
