@@ -95,12 +95,13 @@ identificador: nunca texto libre. La puerta vuelve a comprobar estado
 aprobado, alcance explícito y límite de ritmo antes de ejecutar. Contain no
 cambia el estado de un caso a «contenido» por sí solo: ejecuta la acción
 aprobada y deja el rastro en el registro de auditoría (agente `contain`,
-perfil `responder`). El adaptador de referencia es dry-run: existen capas de
-producción tipadas (`WazuhManagerAdapter` para contención y sondas,
-`DarktraceAdapter` para respuestas NDR/EDR/XDR), pero ninguna superficie las
-monta por defecto — `contain` no toca sistemas reales hasta que el operador
-inyecte el registro. EDR/firewall/identidad adicionales son integración de
-la organización.
+perfil `responder`). El camino de ejecución cablea la capa de producción
+desde el entorno: `WazuhManagerAdapter` para contención y sondas
+(`MAMORI_WAZUH_*` + `MAMORI_AR_*`) y `DarktraceAdapter` para respuestas
+NDR/EDR/XDR (`MAMORI_DARKTRACE_*`). Sin configuración, las escrituras
+rehúsan tipadas — `contain` nunca toca sistemas reales sin configuración y
+nunca simula un éxito; yara exige un backend aparte. EDR/firewall/identidad
+adicionales son integración de la organización.
 
 ```bash
 mamori contain --proposal-id <id-de-la-accion> --scope host-01

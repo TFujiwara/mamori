@@ -192,12 +192,16 @@ class TestCliApprovalGuard:
 
     def _run(self, tmp_path, *, is_tty: bool, inputs=None):
         from mamori import cli
+        from mamori.adapters.action import build_dry_run_registry
 
         args = self._args(tmp_path)
         llm = _ScriptedLLM(PROPOSE_JSON)
         with (
             patch.object(cli, "_fetch_wazuh_alert", return_value={"alert": "mimikatz"}),
             patch.object(cli, "_build_llm", return_value=llm),
+            # El test observa la guarda de aprobación (no el backend de
+            # ejecución): el registro se fija al dry-run determinista.
+            patch.object(cli, "_build_execution_registry", build_dry_run_registry),
             patch("sys.stdin") as fake_stdin,
             patch("builtins.input", side_effect=inputs or []),
         ):

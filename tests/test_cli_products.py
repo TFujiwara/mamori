@@ -322,24 +322,55 @@ def _respond_then_contain(
     approver: str,
     answer: str,
     env: dict[str, str] | None = None,
+    propose_json: str = PROPOSE_JSON,
+    dry_run: bool = True,
+    scope: list[str] | None = None,
 ) -> tuple[int, int, str]:
     """Flujo respond (propuesta + decisión humana) → contain (ejecución).
 
     Devuelve (código de respond, código de contain, salida de contain).
     ``env`` fija variables de entorno adicionales tras la limpieza (p. ej.
-    el indexer del SIEM para el lado de efectos de contain).
+    el indexer del SIEM para el lado de efectos de contain). ``propose_json``
+    cambia la propuesta del mock (otro tipo de acción). ``dry_run`` (por
+    defecto) fija el registro dry-run de la puerta; con ``False`` el contain
+    ejecuta contra el registro de producción cableado del entorno. ``scope``
+    fija el alcance explícito (default ``["host-01"]``).
     """
     from mamori import cli
 
+    scope_items = scope or ["host-01"]
     db = str(tmp_path / "nodes.db")
     audit_db = str(tmp_path / "audit.db")
     monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
     for var in _NOTIFY_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+    # Hermeticidad: el registro de producción lee el entorno — se limpia
+    # antes de fijar el ``env`` del test.
+    for var in (
+        "MAMORI_WAZUH_HOST",
+        "MAMORI_WAZUH_PORT",
+        "MAMORI_WAZUH_USER",
+        "MAMORI_WAZUH_PASSWORD",
+        "MAMORI_AR_ISOLATE",
+        "MAMORI_AR_UNISOLATE",
+        "MAMORI_AR_BLOCK",
+        "MAMORI_AR_UNBLOCK",
+        "MAMORI_AR_DISABLE",
+        "MAMORI_AR_ENABLE",
+        "MAMORI_DARKTRACE_URL",
+        "MAMORI_DARKTRACE_PUBLIC_TOKEN",
+        "MAMORI_DARKTRACE_PRIVATE_TOKEN",
+        "MAMORI_DARKTRACE_LOOKBACK",
+    ):
+        monkeypatch.delenv(var, raising=False)
     for key, value in (env or {}).items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(cli, "_fetch_wazuh_alert", lambda aid, h, u, p: {"alert": "a-777"})
-    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(PROPOSE_JSON))
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(propose_json))
+    if dry_run:
+        from mamori.adapters.action import build_dry_run_registry
+
+        monkeypatch.setattr(cli, "_build_execution_registry", build_dry_run_registry)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     inputs = [approver]
     if approver.strip():
@@ -355,7 +386,7 @@ def _respond_then_contain(
             database=db,
             audit_database=audit_db,
             output=None,
-            scope=["host-01"],
+            scope=scope_items,
             enable_response=False,
             model="ollama",
             ollama_model="mistral",
@@ -370,7 +401,7 @@ def _respond_then_contain(
             database=db,
             audit_database=audit_db,
             proposal_id=actions[0].id,
-            scope=["host-01"],
+            scope=scope_items,
         )
     )
     return r1, r2, ""
@@ -383,7 +414,7 @@ def test_contain_ejecuta_accion_aprobada_con_su_identificador(
     out = capsys.readouterr().out  # respond + contain
     assert r1 == 0
     assert r2 == 0
-    assert "Ejecutada (dry-run)" in out
+    assert "Ejecutada:" in out
     # Auditoría: execute_action con agente "contain" + perfil "responder"
     # (esquema 2; las entradas antiguas del mismo log no se reescriben).
     audit = AuditLog(str(tmp_path / "audit.db"))
@@ -456,7 +487,7 @@ def test_contain_notifica_la_ejecucion_y_fallo_de_entrega_es_advertencia(
     # ejecutada...
     assert r1 == 0
     assert r2 == 0
-    assert "Ejecutada (dry-run)" in out
+    assert "Ejecutada:" in out
     # ...el fallo de entrega es advertencia, nunca un error que cambie el
     # resultado.
     assert "Entrega de la alerta falló" in out
@@ -508,6 +539,190 @@ def test_contain_registra_la_alerta_en_el_siem_si_hay_indexer(
     assert "isolate_host" in body
     # Sin advertencia de registro (el indexer respondió 201).
     assert "no se registró" not in out
+
+
+# ---------------------------------------------------------------------------
+# contain → ejecución de producción (capa WazuhManager + Darktrace; espejo
+# del stack del entrypoint binario de Blood): con configuración, la acción
+# aprobada se despacha de verdad; sin ella, denegación tipada — nunca una
+# simulación que parezca éxito.
+# ---------------------------------------------------------------------------
+
+# Propuestas del mock para los tests de ejecución de producción.
+PROPOSE_YARA = (
+    '```json\n{"action_type": "yara_scan", "target_type": "host", '
+    '"target_id": "host-01", "params": {}}\n```'
+)
+
+PROPOSE_DARKTRACE = (
+    '```json\n{"action_type": "darktrace_block_traffic", "target_type": "device", '
+    '"target_id": "did-007", "params": {"action": "connection", '
+    '"duration": "3600", "reason": "contencion mamori"}}\n```'
+)
+
+
+class _StubWazuhSend:
+    """Stub determinista de la costura ``client._send`` (espejo de
+    Client.Stub): rutas por (método, sufijo de URL) + registro de peticiones."""
+
+    def __init__(self, routes: list[tuple[str, str, int, str]]) -> None:
+        self.routes = routes
+        self.requests: list[dict[str, Any]] = []
+
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        json_body: Any = None,
+        verify_ssl: bool = True,
+    ) -> tuple[int, bytes]:
+        self.requests.append(
+            {"method": method, "url": url, "headers": headers, "json_body": json_body}
+        )
+        for m, suffix, status, body in self.routes:
+            if method == m and url.endswith(suffix):
+                return status, body.encode("utf-8")
+        raise AssertionError(f"ruta no stubbeada: {method} {url}")
+
+
+def test_cmd_contain_ejecuta_con_wazuh_de_produccion_si_hay_configuracion(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """Con MAMORI_WAZUH_* la acción aprobada se despacha de verdad
+    (PUT /active-response): resultado honesto «dispatched», solo lo que
+    reportó el manager."""
+    from mamori.adapters.wazuh import client as wazuh_client
+
+    stub = _StubWazuhSend(
+        [
+            (
+                "POST",
+                "/security/user/auth",
+                200,
+                '{"data": {"token": "TOKEN123"}}',
+            ),
+            (
+                "PUT",
+                "/active-response",
+                200,
+                '{"message": "Command dispatched", "error": 0}',
+            ),
+        ]
+    )
+    monkeypatch.setattr(wazuh_client, "_send", stub)
+    r1, r2, _ = _respond_then_contain(
+        tmp_path,
+        monkeypatch,
+        "cristian",
+        "y",
+        env={
+            "MAMORI_WAZUH_HOST": "wazuh.local",
+            "MAMORI_WAZUH_USER": "soc",
+            "MAMORI_WAZUH_PASSWORD": "s3cr3t",
+        },
+        dry_run=False,
+    )
+    out = capsys.readouterr().out  # respond + contain
+    assert r1 == 0
+    assert r2 == 0
+    assert "Ejecutada:" in out
+    assert "dispatched" in out
+    # El despacho real: PUT /active-response con el comando AR default y el
+    # agente objetivo (no una simulación).
+    put = [r for r in stub.requests if r["method"] == "PUT"]
+    assert len(put) == 1
+    assert put[0]["url"].endswith("/active-response")
+    body = put[0]["json_body"] or {}
+    assert body["command"] == "host-isolation"
+    assert body["agents_list"] == ["host-01"]
+
+
+def test_cmd_contain_deniega_tipado_sin_configuracion_wazuh(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """Sin MAMORI_WAZUH_HOST no hay camino hacia sistemas externos: la
+    escritura rehúsa tipada (denegar por defecto), nunca se simula un éxito."""
+    r1, r2, _ = _respond_then_contain(
+        tmp_path, monkeypatch, "cristian", "y", dry_run=False
+    )
+    out = capsys.readouterr().out
+    assert r1 == 0
+    assert r2 == 1
+    assert "manager Wazuh no configurado (MAMORI_WAZUH_HOST)" in out
+
+
+def test_cmd_contain_deniega_yara_sin_adaptador(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """yara no tiene endpoint de active-response en Wazuh (requiere un
+    backend aparte): la puerta deniega tipada, igual que el NoAdapter de
+    Blood."""
+    r1, r2, _ = _respond_then_contain(
+        tmp_path,
+        monkeypatch,
+        "cristian",
+        "y",
+        propose_json=PROPOSE_YARA,
+        dry_run=False,
+    )
+    out = capsys.readouterr().out
+    assert r1 == 0
+    assert r2 == 1
+    assert "no hay adaptador de acción registrado" in out
+    assert "yara_scan" in out
+
+
+def test_cmd_contain_ejecuta_darktrace_si_hay_configuracion(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """La respuesta externa también se ejecuta por la capa de producción:
+    POST /antigena/manual firmado contra el panel Darktrace."""
+    from mamori.adapters import darktrace as dt
+
+    captured: list[dict[str, Any]] = []
+
+    def _stub_send(
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        data: str | None = None,
+    ) -> tuple[int, bytes]:
+        captured.append(
+            {"method": method, "url": url, "headers": headers, "data": data}
+        )
+        return 200, b'{"codeid": "C-77", "message": "accepted"}'
+
+    monkeypatch.setattr(dt, "_send", _stub_send)
+    r1, r2, _ = _respond_then_contain(
+        tmp_path,
+        monkeypatch,
+        "cristian",
+        "y",
+        env={
+            "MAMORI_DARKTRACE_URL": "https://dt.test",
+            "MAMORI_DARKTRACE_PUBLIC_TOKEN": "pub-test",
+            "MAMORI_DARKTRACE_PRIVATE_TOKEN": "priv-test",
+        },
+        propose_json=PROPOSE_DARKTRACE,
+        scope=["did-007"],
+        dry_run=False,
+    )
+    out = capsys.readouterr().out
+    assert r1 == 0
+    assert r2 == 0
+    assert "Ejecutada:" in out
+    assert "accepted" in out
+    assert len(captured) == 1
+    assert captured[0]["method"] == "POST"
+    assert captured[0]["url"].endswith("/antigena/manual")
+    # La firma viaja (los KATs exactos viven en test_darktrace.py).
+    headers = captured[0]["headers"] or {}
+    assert "DTAPI-Signature" in headers
+    body = captured[0]["data"] or ""
+    assert "duration=3600" in body
 
 
 # ---------------------------------------------------------------------------

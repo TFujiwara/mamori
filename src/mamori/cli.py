@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from mamori.adapters.action.base import ActionAdapter
 from mamori.chat import ChatTarget, chat_target_name, chat_turn, new_session
 from mamori.core.case_graph import CaseGraph
 from mamori.core.orchestrator import Orchestrator
@@ -105,7 +106,8 @@ def cmd_respond(args: argparse.Namespace) -> int:
     concede el modelo ni un modo automático. El nivel 2 se activa de forma
     explícita con --enable-response (desactivado por defecto).
     """
-    from mamori.adapters.action import build_dry_run_registry
+    from mamori.adapters.darktrace import DarktraceError
+    from mamori.adapters.wazuh.client import WazuhError
     from mamori.agents.reader.agent import ReaderAgent
     from mamori.agents.responder.agent import ResponderAgent
     from mamori.core.approval import ApprovalError, ApprovalGate
@@ -161,7 +163,7 @@ def cmd_respond(args: argparse.Namespace) -> int:
     evidence_ids = [n.id for n in case_graph.query_nodes(node_type=NODE_TYPE_ALERT)]
 
     # 2. Propuesta (responder, nivel 1): queda pendiente de aprobación
-    gate = ApprovalGate(case_graph, audit, policy, build_dry_run_registry())
+    gate = ApprovalGate(case_graph, audit, policy, _build_execution_registry())
     responder = ResponderAgent(llm, case_graph, gate, case_id=case_id)
     proposal = responder.propose_response(
         "task_propose_response", analysis, evidence_node_ids=evidence_ids
@@ -178,8 +180,8 @@ def cmd_respond(args: argparse.Namespace) -> int:
         print(f"💡 Propuesta: {proposal['action_type']} sobre "
               f"{proposal['target_type']} `{proposal['target_id']}` "
               f"(inversa: {proposal['inverse_type']}) — estado: {proposal['status']}")
-        print("   Adaptador: dry-run (sin efectos reales); los adaptadores de "
-              "EDR/firewall/identidad son integración de la organización.")
+        print("   Adaptador: capa de producción cableada del entorno (WazuhManager"
+              " + Darktrace); sin configuración las escrituras rehúsan tipadas.")
 
         # 3. Aprobación humana interactiva: TTY obligatorio
         if not sys.stdin.isatty():
@@ -202,9 +204,11 @@ def cmd_respond(args: argparse.Namespace) -> int:
                     if args.enable_response:
                         try:
                             result = gate.execute(proposal["id"])
-                            print(f"⚡ Ejecutada (dry-run): {result['result']}")
+                            print(f"⚡ Ejecutada: {result['result']}")
                         except (PermissionError, ApprovalError) as e:
                             print(f"⛔ Política bloqueó la ejecución: {e}")
+                        except (WazuhError, DarktraceError) as e:
+                            print(f"⛔ El adaptador rechazó la ejecución: {e}")
                     else:
                         print("ℹ️  Nivel 2 inactivo (usa --enable-response para "
                               "ejecutar): la acción queda aprobada pero sin ejecutar.")
@@ -552,7 +556,8 @@ def cmd_contain(args: argparse.Namespace) -> int:
     perfil responder)."""
     import json as _json
 
-    from mamori.adapters.action import build_dry_run_registry
+    from mamori.adapters.darktrace import DarktraceError
+    from mamori.adapters.wazuh.client import WazuhError
     from mamori.agents.products import ContainAgent
     from mamori.core.approval import ApprovalError, ApprovalGate
     from mamori.core.audit import AuditLog
@@ -597,14 +602,14 @@ def cmd_contain(args: argparse.Namespace) -> int:
             ScopeRule(resource_type=data["target_type"], resource_id=item)
         )
     gate = ApprovalGate(
-        graph=graph, audit=audit, policy=policy, adapters=build_dry_run_registry()
+        graph=graph, audit=audit, policy=policy, adapters=_build_execution_registry()
     )
     try:
         resultado = ContainAgent(gate).run(args.proposal_id)
-    except (ApprovalError, PermissionError) as e:
+    except (ApprovalError, PermissionError, WazuhError, DarktraceError) as e:
         print(f"⛔ {e}")
         return 1
-    print(f"⚡ Ejecutada (dry-run): {resultado['result']}")
+    print(f"⚡ Ejecutada: {resultado['result']}")
     print("🧾 Registrada en el log de auditoría (agente: contain, perfil: responder).")
 
     # Lados de efectos de la ejecución: entrega por el método de recepción
@@ -1084,6 +1089,32 @@ def _fetch_external_detections() -> list[ExternalDetection]:
 
     cfg = darktrace_config_from_env()
     return DarktraceDetectionSource(cfg).detections()
+
+
+def _build_execution_registry() -> dict[str, ActionAdapter]:
+    """Registro de ejecución de producción (espejo del stack del entrypoint
+    binario de Blood): ``WazuhManager`` (6 contenciones AR + 2 sondas) y
+    ``Darktrace`` (3 respuestas externas) apilados encima. Los tipos yara no
+    tienen adaptador — la puerta los deniega tipados. Sin configuración, las
+    escrituras rehúsan tipadas (``WazuhWriteDeniedError`` /
+    ``DarktraceWriteDeniedError``): nunca se simula un éxito. Costura de
+    pruebas: monkeypatch de esta función (devolviendo p. ej.
+    ``build_dry_run_registry()``) o de las costuras ``_send`` de cada
+    adaptador."""
+    from mamori.adapters.darktrace import (
+        build_darktrace_registry,
+        darktrace_config_from_env,
+    )
+    from mamori.adapters.wazuh.client import wazuh_config_from_env
+    from mamori.adapters.wazuh.manager import (
+        active_response_config_from_env,
+        build_wazuh_manager_registry,
+    )
+
+    inner = build_wazuh_manager_registry(
+        wazuh_config_from_env(), active_response_config_from_env()
+    )
+    return build_darktrace_registry(darktrace_config_from_env(), inner)
 
 
 def _build_llm(args: argparse.Namespace):
