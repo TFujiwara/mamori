@@ -81,7 +81,7 @@ completa en [`docs/cli.md`](docs/cli.md).
 | `mamori triage` | — (v0.1) | Triaje de alertas Wazuh con informe y evidencias |
 | `mamori respond` | — (v0.4) | Propuesta de respuesta con aprobación humana |
 | `mamori sign-plugin` | — (v1.0) | Firma manifiestos de plugins |
-| `mamori prevent` | Prevention (prevención, propuestas) | Analiza el scope vivo y propone contramedidas al gate |
+| `mamori prevent` | Prevention (prevención, propuestas) | Analiza el scope vivo, propone contramedidas al gate y diseña honeypots/sondas (nunca despliega) |
 | `mamori detect` | — (responder) | Interpreta detecciones externas (Darktrace) y propone respuesta al gate |
 | `mamori register-probe` | — (prevención) | Propone el alta de una sonda Wazuh (otra puerta) |
 | `mamori chat` | — | REPL con un producto, las detecciones externas o el orquestador |
@@ -89,8 +89,9 @@ completa en [`docs/cli.md`](docs/cli.md).
 ## Qué ha cambiado (espejo de la línea Blood)
 
 Esta versión recibió los cambios de la línea Blood (`mamori-keppan`) en
-tanta medida que la paridad es **completa** fuera de la web, el entrypoint
-binario y los docs. Lo que llegó:
+tanta medida que la paridad es **completa** fuera de la web y los docs
+(del entrypoint binario se espejó su cableado de producción; el
+mecanismo `blood run` no aplica). Lo que llegó:
 
 - **Wazuh**: puerto tipado del adaptador, lectura de assets afectados
   (agentes del manager), alta/baja real de sondas (POST/DELETE /agents — la
@@ -107,9 +108,10 @@ binario y los docs. Lo que llegó:
 - **Chat**: núcleo conversacional compartido con human-in-the-loop, REPL
   (`mamori chat`), objetivo `detect` y contexto del operador marcado como
   dato hostil.
-- **Prevención**: análisis de scope vivo, contramedidas al gate, honeypots
-  y planes de sonda (`mamori prevent`); alta de sondas (`mamori
-  register-probe`, registro de inventario).
+- **Prevención**: análisis de scope vivo, contramedidas al gate y
+  **diseños** de honeypots/decoys y planes de sonda — artefactos de
+  decisión humana, el agente nunca los despliega (`mamori prevent`); alta
+  de sondas (`mamori register-probe`, registro de inventario).
 - **Detecciones externas**: módulo vendor-agnóstico (`mamori.detections`),
   adaptador Darktrace (firma HMAC-SHA1, GET /modelbreaches normalizado sin
   inventar identidad, Antigena manual y tags), tercer registro explícito
@@ -122,10 +124,18 @@ binario y los docs. Lo que llegó:
 - **Contrato de params**: `params_hint` en el registro de acciones — las
   acciones sobre agente (block/disable) exigen `agent` en params; el
   prompt del proponente y la coerción del adaptador son el mismo dato.
+- **Cableado de ejecución**: `contain` y `respond --enable-response`
+  cablean la capa de producción del entorno (`WazuhManagerAdapter` +
+  `DarktraceAdapter` apilado); sin configuración, las escrituras rehúsan
+  tipadas — nunca se simula un éxito — y yara deniega (requiere un
+  backend aparte). Etiquetas honestas: «⚡ Ejecutada: {result}», el
+  payload dice la verdad (`dispatched`/`accepted`).
 
 Excluidos (específicos de la línea Blood): la web (`serve`, `/api/*`,
-panel), el entrypoint binario (`blood run mamori.cli.main`) y los docs de
-la línea.
+panel) y los docs de la línea. Del entrypoint binario
+(`blood run mamori.cli.main`) solo se excluyó el mecanismo — su
+cableado de producción (stack del CLI) sí se espejó en el camino de
+ejecución.
 
 ## Interfaz web
 
@@ -146,7 +156,7 @@ decisión registrada en el log firmado.
 | v0.4 | ✅ | Respuesta con aprobación humana: registro explícito, log firmado |
 | v0.5 | ✅ | Modo purple: emulación en laboratorio aislado + matriz de cobertura |
 | v1.0 | ✅ | Versión estable: plugins firmados (HMAC-SHA256), guía de adaptadores, interfaz web local con API viva |
-| Paridad con la línea Blood | ✅ | Espejo vivo completo: WazuhManager (contención + sondas), Darktrace + detecciones externas, prevención, notify, chat `detect`/contexto, capas Live — ver «Qué ha cambiado» |
+| Paridad con la línea Blood | ✅ | Espejo vivo completo: WazuhManager (contención + sondas), Darktrace + detecciones externas, prevención (diseños, sin despliegue), notify, chat `detect`/contexto, capas Live, cableado de producción en la ejecución — ver «Qué ha cambiado» |
 
 ## Plugins firmados (v1.0)
 
