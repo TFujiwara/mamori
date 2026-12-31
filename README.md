@@ -2,10 +2,10 @@
 ---
 Framework defensivo multiagente con separación estricta entre lectura y acción.
 
-Este repo es la **versión Python** de Mamori: referencia congelada v1.0.0
-(núcleo, agentes y CLI ejecutable `mamori`). La versión Blood — Mamori Keppan
-(血判), puerto tipado con la web viva — vive en su propio repo
-(`mamori-keppan`), donde se documentan sus mejoras frente a Python.
+Este repo es la **versión Python** de Mamori: referencia v1.0.0 (núcleo,
+agentes y CLI ejecutable `mamori`) y espejo vivo de la línea Blood: recibe
+los mismos cambios que la versión Blood — Mamori Keppan (血判), puerto
+tipado con la web viva — que vive en su propio repo (`mamori-keppan`).
 
 ## Principios
 
@@ -80,10 +80,10 @@ completa en [`docs/cli.md`](docs/cli.md).
 
 La interfaz web con API viva no forma parte de esta versión: vive en la
 versión Blood (`blood run mamori.web.main`, repo `mamori-keppan`). Esta
-versión Python es la referencia congelada del núcleo, los agentes y la CLI;
-la ejecución aprobada queda en `mamori contain` (alcance explícito y límite
-de ritmo), con identidad humana obligatoria y decisión registrada en el log
-firmado.
+versión Python es la referencia del núcleo, los agentes y la CLI (espejo
+vivo de la línea Blood); la ejecución aprobada queda en `mamori contain`
+(alcance explícito y límite de ritmo), con identidad humana obligatoria y
+decisión registrada en el log firmado.
 
 ## Roadmap
 

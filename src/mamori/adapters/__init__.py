@@ -10,10 +10,16 @@ from mamori.adapters.action import ActionAdapter, DryRunActionAdapter, build_dry
 from mamori.adapters.cliente import BaseAdapter, WazuhAdapter
 from mamori.adapters.opensearch import OpenSearchAdapter
 from mamori.adapters.sigma import SigmaAdapter
-from mamori.adapters.velociraptor import VelociraptorAdapter
+from mamori.adapters.velociraptor import (
+    VelociraptorAdapter,
+    VelociraptorBadResponseError,
+    VelociraptorError,
+    VelociraptorTransportError,
+)
 from mamori.adapters.yara import (
     FixedYaraEngine,
     LegitFile,
+    LiveYaraEngine,
     ScanLimits,
     YaraBadRule,
     YaraEngine,
@@ -32,10 +38,14 @@ __all__ = [
     "DryRunActionAdapter",
     "FixedYaraEngine",
     "LegitFile",
+    "LiveYaraEngine",
     "OpenSearchAdapter",
     "ScanLimits",
     "SigmaAdapter",
     "VelociraptorAdapter",
+    "VelociraptorBadResponseError",
+    "VelociraptorError",
+    "VelociraptorTransportError",
     "WazuhAdapter",
     "YaraBadRule",
     "YaraEngine",

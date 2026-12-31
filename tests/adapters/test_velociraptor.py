@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import pytest
 
 from mamori.adapters.velociraptor import VelociraptorAdapter
-from mamori.adapters.velociraptor.client import assert_readonly_vql
+from mamori.adapters.velociraptor.client import (
+    VelociraptorBadResponseError,
+    VelociraptorTransportError,
+    assert_readonly_vql,
+)
 
 # ── Doble de prueba del canal gRPC ───────────────────────────────────────────
 
@@ -109,3 +113,28 @@ class TestRunVql:
         adapter, _ = _make_adapter()
         with pytest.raises(PermissionError, match="escritura"):
             adapter.write(action="isolate")
+
+
+# ── Denegaciones tipadas del canal (espejo de la capa Live de Blood) ────────
+
+
+class TestTypedDenials:
+    def test_sin_api_config_deniega(self):
+        adapter = VelociraptorAdapter(api_config="")
+        with pytest.raises(VelociraptorTransportError, match="sin api_config"):
+            adapter.run_vql("SELECT * FROM pslist()")
+
+    def test_timeout_cero_deniega(self):
+        adapter = VelociraptorAdapter(api_config="api.config.yaml", timeout=0)
+        with pytest.raises(VelociraptorTransportError, match="tope explícito"):
+            adapter.run_vql("SELECT * FROM pslist()")
+
+    def test_respuesta_ilegible_deniega(self):
+        adapter, _ = _make_adapter([_FakeResponse(response="esto no es json")])
+        with pytest.raises(VelociraptorBadResponseError, match="JSON legible"):
+            adapter.run_vql("SELECT * FROM pslist()")
+
+    def test_fila_que_no_es_objeto_deniega(self):
+        adapter, _ = _make_adapter([_FakeResponse(response="[1, 2]")])
+        with pytest.raises(VelociraptorBadResponseError, match="no es un objeto"):
+            adapter.run_vql("SELECT * FROM pslist()")

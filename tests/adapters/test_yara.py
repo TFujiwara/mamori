@@ -2,8 +2,9 @@
 validación estructural, prueba previa contra el corpus legítimo y topes del
 escaneo de endpoint.
 
-``FixedYaraEngine``: determinista, sin motor real (el motor es capa Live del
-operador, fuera del repo — como el transporte gRPC de Velociraptor).
+``FixedYaraEngine``: determinista, sin motor real; ``LiveYaraEngine`` (el
+motor del repo — el CLI oficial de YARA como subprocess) se prueba con su
+parseo y sus denegaciones tipadas, igual que ``yara_tests.blood``.
 """
 
 from __future__ import annotations
@@ -13,8 +14,12 @@ import pytest
 from mamori.adapters.yara import (
     FixedYaraEngine,
     LegitFile,
+    LiveYaraEngine,
     YaraBadRule,
+    YaraEngineError,
     YaraFalsePositive,
+    _parse_matches,
+    _safe_leaf,
     default_scan_limits,
     propose_yara_rule,
     scan_params_ok,
@@ -104,3 +109,68 @@ def test_registro_de_acciones_incluye_yara_scan_como_nivel_2():
     assert spec.target_type == "host"
     assert is_reversible("yara_scan")
     assert is_reversible("yara_scan_cancel")
+
+
+# ── Motor Live (CLI oficial de YARA, espejo de yara_tests.blood) ────────────
+
+
+def test_parse_matches_casa_los_ficheros_del_corpus():
+    legit = [LegitFile(name="a.txt", content="x"), LegitFile(name="b.txt", content="y")]
+    # El motor imprime «<regla> <ruta completa>»; el parseo devuelve nombres
+    # de corpus, en orden de corpus (determinista).
+    hits = _parse_matches(
+        "mamori_test /tmp/mamori-yara-1/data/a.txt\n"
+        "mamori_test /tmp/mamori-yara-1/data/b.txt\n",
+        legit,
+    )
+    assert hits == ["a.txt", "b.txt"]
+
+
+def test_parse_matches_sin_disparos_devuelve_vacio():
+    legit = [LegitFile(name="a.txt", content="x")]
+    assert _parse_matches("", legit) == []
+
+
+def test_parse_matches_deniega_linea_ilegible():
+    legit = [LegitFile(name="a.txt", content="x")]
+    with pytest.raises(YaraEngineError, match="ilegible"):
+        _parse_matches("sin_ruta\n", legit)
+
+
+def test_parse_matches_deniega_ruta_fuera_del_corpus():
+    legit = [LegitFile(name="a.txt", content="x")]
+    with pytest.raises(YaraEngineError, match="fuera del corpus"):
+        _parse_matches("mamori_test /tmp/otro/cualquiera\n", legit)
+
+
+def test_safe_leaf_rechaza_traversal_y_separadores():
+    assert not _safe_leaf("")
+    assert not _safe_leaf("a/b")
+    assert not _safe_leaf("a\\b")
+    assert not _safe_leaf("../etc/passwd")
+    assert not _safe_leaf("..")
+    assert _safe_leaf("a.txt")
+    assert _safe_leaf("script.sh")
+
+
+def test_live_corpus_vacio_no_toca_el_motor():
+    # Corpus vacío: sin materialización ni spawn — denegar por defecto no
+    # significa fallar cuando no hay nada que probar.
+    engine = LiveYaraEngine(binary="mamori-binario-que-no-existe")
+    assert engine.scan(YARA_VALID_RULE, []) == []
+
+
+def test_live_rechaza_corpus_con_nombres_duplicados():
+    # Una colisión probaría el fichero equivocado: denegar antes de
+    # materializar.
+    engine = LiveYaraEngine(binary="yara")
+    legit = [LegitFile(name="a.txt", content="x"), LegitFile(name="a.txt", content="y")]
+    with pytest.raises(YaraEngineError, match="duplicados"):
+        engine.scan(YARA_VALID_RULE, legit)
+
+
+def test_live_binario_ausente_deniega_tipado():
+    engine = LiveYaraEngine(binary="mamori-binario-que-no-existe")
+    legit = [LegitFile(name="a.txt", content="x")]
+    with pytest.raises(YaraEngineError, match="no se pudo ejecutar"):
+        engine.scan(YARA_VALID_RULE, legit)

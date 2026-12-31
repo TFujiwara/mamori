@@ -30,6 +30,21 @@ from typing import Any
 
 from mamori.adapters.cliente import BaseAdapter
 
+
+class VelociraptorError(Exception):
+    """Error del adaptador Velociraptor (tipados: denegar por defecto)."""
+
+
+class VelociraptorTransportError(VelociraptorError):
+    """Fallo del canal: config ausente, timeout cero o config ilegible
+    (espejo de ``VelociraptorError.Transport`` de Blood)."""
+
+
+class VelociraptorBadResponseError(VelociraptorError):
+    """Respuesta ilegible del canal: JSON inválido o fila que no es un
+    objeto (espejo de ``VelociraptorError.BadResponse`` de Blood)."""
+
+
 # Funciones de VQL con efectos: programan colecciones, suben ficheros,
 # ejecutan programas o llan la red desde el servidor.
 _EFFECTFUL_VQL_RE = re.compile(
@@ -91,7 +106,12 @@ class VelociraptorAdapter(BaseAdapter):
                     "El adaptador de Velociraptor necesita 'pyvelociraptor' y "
                     "'grpcio'. Instálalos con: pip install pyvelociraptor grpcio"
                 ) from exc
-            config = pyvelociraptor.LoadConfigFile(self.api_config)
+            try:
+                config = pyvelociraptor.LoadConfigFile(self.api_config)
+            except Exception as exc:  # config ilegible/ausente: denegar tipado
+                raise VelociraptorTransportError(
+                    f"no se pudo cargar el config del cliente gRPC: {exc}"
+                ) from exc
             creds = grpc.ssl_channel_credentials(
                 root_certificates=config["ca_certificate"].encode("utf8"),
                 private_key=config["client_private_key"].encode("utf8"),
@@ -108,8 +128,18 @@ class VelociraptorAdapter(BaseAdapter):
 
     def run_vql(self, vql: str, env: dict[str, str] | None = None) -> dict[str, Any]:
         """Ejecuta una consulta VQL de solo lectura y devuelve
-        ``{"rows", "columns", "logs"}``."""
+        ``{"rows", "columns", "logs"}``. Denegar por defecto: sin
+        ``api_config`` o con ``timeout`` cero no hay canal (espejo de las
+        denegaciones tipadas de la capa Live de Blood)."""
         assert_readonly_vql(vql)
+        if not self.api_config:
+            raise VelociraptorTransportError(
+                "sin api_config (MAMORI_VRL_CONFIG): el canal Velociraptor no existe"
+            )
+        if self.timeout <= 0:
+            raise VelociraptorTransportError(
+                "timeout cero: la capa Live exige un tope explícito"
+            )
         stub = self._connect()
         api_pb2 = self._api_pb2
         request = api_pb2.VQLCollectorArgs(
@@ -127,11 +157,28 @@ class VelociraptorAdapter(BaseAdapter):
             if response.Response:
                 # El payload llega como JSON: una lista de dicts con las
                 # columnas como claves (el servidor preserva el orden).
-                package = json.loads(response.Response)
+                # Dato hostil: ilegible = error tipado, nunca filas
+                # parciales fingidas.
+                try:
+                    package = json.loads(response.Response)
+                except json.JSONDecodeError as exc:
+                    raise VelociraptorBadResponseError(
+                        "la respuesta del canal no es JSON legible"
+                    ) from exc
                 if isinstance(package, list):
+                    if any(not isinstance(row, dict) for row in package):
+                        raise VelociraptorBadResponseError(
+                            "fila que no es un objeto (se espera una fila con "
+                            "columnas)"
+                        )
                     rows.extend(package)
-                else:
+                elif isinstance(package, dict):
                     rows.append(package)
+                else:
+                    raise VelociraptorBadResponseError(
+                        "fila que no es un objeto (se espera una fila con "
+                        "columnas)"
+                    )
             if response.Columns:
                 columns = list(response.Columns)
             if response.log:

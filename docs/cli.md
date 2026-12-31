@@ -64,6 +64,12 @@ El hallazgo queda en el grafo con procedencia completa (agente `hunt`,
 herramienta `velociraptor`, la consulta como evidencia) y un rastro en el log
 firmado (`hunt_query`).
 
+El canal Velociraptor (gRPC con mutual TLS) vive en el repo: el adaptador usa
+`pyvelociraptor` (el binding oficial de Python). La config del cliente se lee
+de `MAMORI_VRL_CONFIG` (obligatoria: sin ella el canal no existe y el comando
+deniega tipado con código 1 — nunca un stream vacío que parezca «consulta sin
+resultados»).
+
 ### `mamori harden` — redactar propuestas y reglas en borrador
 
 Perfil ingeniero (nivel 1). Redacta un borrador Sigma (YAML) a partir de los
