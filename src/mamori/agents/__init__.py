@@ -13,9 +13,12 @@ Los agentes históricos (documento de diseño) se mantienen:
 - ``EngineerAgent`` — nivel 1 (proponer): borradores de reglas Sigma.
 - ``ResponderAgent``— nivel 1 (proponer): acciones de respuesta pendientes de
   aprobación humana; la ejecución (nivel 2) pasa por ``ApprovalGate``.
+- ``PreventionAgent``— nivel 1 (proponer): análisis del scope, contramedidas
+  al ``ApprovalGate`` y diseños (honeypots, sondas) para decisión humana.
 """
 
 from mamori.agents.engineer.agent import EngineerAgent, harden_facts_ok
+from mamori.agents.prevention.agent import PreventionAgent, PreventionOutcome
 from mamori.agents.products import (
     AgentProduct,
     AgentProfile,
@@ -39,6 +42,8 @@ __all__ = [
     "AgentTool",
     "ContainAgent",
     "EngineerAgent",
+    "PreventionAgent",
+    "PreventionOutcome",
     "ReaderAgent",
     "ResponderAgent",
     "TelemetryDatum",

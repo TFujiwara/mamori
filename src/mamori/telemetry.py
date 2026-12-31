@@ -21,10 +21,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mamori.adapters.opensearch import OpenSearchConfig, search
-from mamori.agents import TelemetryDatum
+
+if TYPE_CHECKING:
+    # Import local en las funciones que lo construyen: el paquete ``mamori.agents``
+    # importa ``mamori.telemetry`` (vía prevention), así que un import de
+    # módulo aquí cerraría el ciclo.
+    from mamori.agents import TelemetryDatum
 
 
 class TelemetryError(Exception):
@@ -275,6 +280,8 @@ def assets_to_datums(assets: list[AgentAsset]) -> list[TelemetryDatum]:
     """Convierte assets a TelemetryDatum para el agente lector (key/value con
     procedencia: el agente cita el dato serializado, no lo reinterpret — el
     mismo contrato que la alerta cruda de Wazuh)."""
+    from mamori.agents import TelemetryDatum
+
     return [
         TelemetryDatum(key="asset", value=_json_compact(asdict(asset)))
         for asset in assets
@@ -283,6 +290,8 @@ def assets_to_datums(assets: list[AgentAsset]) -> list[TelemetryDatum]:
 
 def packages_to_datums(events: list[PackageEvent]) -> list[TelemetryDatum]:
     """Convierte eventos de software a TelemetryDatum (mismo contrato)."""
+    from mamori.agents import TelemetryDatum
+
     return [
         TelemetryDatum(key="software", value=_json_compact(asdict(event)))
         for event in events

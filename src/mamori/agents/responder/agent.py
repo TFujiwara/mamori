@@ -22,6 +22,21 @@ from mamori.core.case_graph import CaseGraph
 from mamori.llm.base import BaseLLM, Message
 
 
+def allowed_actions_prompt() -> str:
+    """Renderiza el registro de acciones permitido para el prompt del
+    modelo: cada acción con su tipo de objetivo, su inversa y el contrato de
+    params cuando el transporte exige uno (el modelo ve qué debe llevar
+    params antes de proponer)."""
+    lines = []
+    for spec in ACTION_REGISTRY.values():
+        hint = f" · {spec.params_hint}" if spec.params_hint else ""
+        lines.append(
+            f"- {spec.action_type} (objetivo: {spec.target_type}; inversa: "
+            f"{spec.inverse_type}): {spec.description}{hint}"
+        )
+    return "\n".join(lines)
+
+
 class ResponderAgent:
     """Agente de nivel 1: propone respuestas, no las ejecuta ni aprueba."""
 
@@ -58,16 +73,7 @@ class ResponderAgent:
         self.case_id = case_id
 
     def _allowed_actions_prompt(self) -> str:
-        lines = []
-        for spec in ACTION_REGISTRY.values():
-            # El contrato de params (cuando el transporte exige uno) viaja con
-            # la spec: el modelo ve qué debe llevar params antes de proponer.
-            hint = f" · {spec.params_hint}" if spec.params_hint else ""
-            lines.append(
-                f"- {spec.action_type} (objetivo: {spec.target_type}; inversa: "
-                f"{spec.inverse_type}): {spec.description}{hint}"
-            )
-        return "\n".join(lines)
+        return allowed_actions_prompt()
 
     def propose_response(
         self,
