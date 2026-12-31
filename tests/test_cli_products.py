@@ -300,18 +300,43 @@ def test_harden_con_caso_inexistente_sale_1(tmp_path, capsys):
 # ---------------------------------------------------------------------------
 
 
+#: Variables de recepción de alertas y registro en el SIEM: los tests del
+#: flujo contain las limpian (hermeticidad, espejo de Env.Empty de Blood).
+_NOTIFY_ENV_VARS = (
+    "MAMORI_NOTIFY",
+    "MAMORI_WEBHOOK_URL",
+    "MAMORI_SMTP_HOST",
+    "MAMORI_SMTP_PORT",
+    "MAMORI_MAIL_FROM",
+    "MAMORI_MAIL_TO",
+    "MAMORI_INDEXER_URL",
+    "MAMORI_INDEXER_API_KEY",
+    "MAMORI_INDEXER_INDEX",
+)
+
+
 def _respond_then_contain(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, approver: str, answer: str
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    approver: str,
+    answer: str,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, int, str]:
     """Flujo respond (propuesta + decisión humana) → contain (ejecución).
 
     Devuelve (código de respond, código de contain, salida de contain).
+    ``env`` fija variables de entorno adicionales tras la limpieza (p. ej.
+    el indexer del SIEM para el lado de efectos de contain).
     """
     from mamori import cli
 
     db = str(tmp_path / "nodes.db")
     audit_db = str(tmp_path / "audit.db")
     monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+    for var in _NOTIFY_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    for key, value in (env or {}).items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setattr(cli, "_fetch_wazuh_alert", lambda aid, h, u, p: {"alert": "a-777"})
     monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(PROPOSE_JSON))
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
@@ -395,6 +420,93 @@ def test_contain_con_identificador_inexistente_sale_1(tmp_path, monkeypatch: pyt
     )
     assert r == 1
     assert "La acción aprobada no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# contain → recepción de alertas (Notifier + registro en el SIEM)
+# ---------------------------------------------------------------------------
+
+
+def test_contain_notifica_la_ejecucion_y_fallo_de_entrega_es_advertencia(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import notify as notify_mod
+    from mamori.notify import NotifyTransportError
+
+    # Entrega por webhook que falla en el transporte (equivalente al
+    # Stdio.BrokenPipe → Transport de Blood: en Python el stdout lo
+    # captura capsys, la costura que falla es el transporte _send).
+    def _sin_red(*_args: Any, **_kwargs: Any) -> Any:
+        raise NotifyTransportError("sin red contra el webhook")
+
+    monkeypatch.setattr(notify_mod, "_send", _sin_red)
+    r1, r2, _ = _respond_then_contain(
+        tmp_path,
+        monkeypatch,
+        "cristian",
+        "y",
+        env={
+            "MAMORI_NOTIFY": "webhook",
+            "MAMORI_WEBHOOK_URL": "http://hooks.local/abc",
+        },
+    )
+    out = capsys.readouterr().out
+    # La ejecución no cambia por el lado de efectos: código 0 y la acción
+    # ejecutada...
+    assert r1 == 0
+    assert r2 == 0
+    assert "Ejecutada (dry-run)" in out
+    # ...el fallo de entrega es advertencia, nunca un error que cambie el
+    # resultado.
+    assert "Entrega de la alerta falló" in out
+    # El log firmado conserva la ejecución (execute_action).
+    audit = AuditLog(str(tmp_path / "audit.db"))
+    entries = audit.entries()
+    assert any(e.action == "execute_action" for e in entries)
+
+
+def test_contain_registra_la_alerta_en_el_siem_si_hay_indexer(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import notify as notify_mod
+
+    requests: list[dict[str, Any]] = []
+
+    class _StubSend:
+        """Stub determinista del transporte: registra y responde 201."""
+
+        def __call__(
+            self,
+            method: str,
+            url: str,
+            *,
+            headers: dict[str, str] | None = None,
+            body: str | None = None,
+            timeout_s: float = 30.0,
+            verify_ssl: bool = True,
+        ) -> tuple[int, bytes]:
+            requests.append({"method": method, "url": url, "body": body})
+            return 201, b'{"ok":true}'
+
+    monkeypatch.setattr(notify_mod, "_send", _StubSend())
+    _r1, r2, _ = _respond_then_contain(
+        tmp_path,
+        monkeypatch,
+        "cristian",
+        "y",
+        env={"MAMORI_INDEXER_URL": "http://opensearch.local:9200"},
+    )
+    out = capsys.readouterr().out
+    assert r2 == 0
+    # La alerta quedó registrada en el índice del indexer (POST _doc con
+    # el borrador: source contain, la acción ejecutada).
+    assert len(requests) == 1
+    assert requests[0]["url"] == "http://opensearch.local:9200/mamori-alertas/_doc"
+    body = requests[0]["body"] or ""
+    assert "contain" in body
+    assert "isolate_host" in body
+    # Sin advertencia de registro (el indexer respondió 201).
+    assert "no se registró" not in out
 
 
 # ---------------------------------------------------------------------------

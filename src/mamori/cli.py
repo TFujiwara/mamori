@@ -568,7 +568,7 @@ def cmd_contain(args: argparse.Namespace) -> int:
         data = _json.loads(node.data)
     except ValueError:
         data = None
-    if not isinstance(data, dict) or "target_type" not in data or "target_id" not in data:
+    if not isinstance(data, dict) or "action_type" not in data or "target_type" not in data or "target_id" not in data:
         print("❌ Propuesta ilegible: Contain solo ejecuta objetos de acción aprobados.")
         return 1
     # Clave del log firmado: secreto del operador vía entorno; nunca en el
@@ -601,6 +601,61 @@ def cmd_contain(args: argparse.Namespace) -> int:
         return 1
     print(f"⚡ Ejecutada (dry-run): {resultado['result']}")
     print("🧾 Registrada en el log de auditoría (agente: contain, perfil: responder).")
+
+    # Lados de efectos de la ejecución: entrega por el método de recepción
+    # configurado (MAMORI_NOTIFY) y registro en el SIEM si el indexer está
+    # configurado (MAMORI_INDEXER_URL; sin él no hay escritura — denegar
+    # por defecto). Un fallo aquí es una advertencia: la acción ya se
+    # ejecutó y el log ya firmó — el código de salida no cambia y nunca
+    # hay un «entregado/registrado» en silencio.
+    from mamori.notify import (
+        AlertDraft,
+        NotifyTransportError,
+        NotifyUnknownMethodError,
+        alert_index_from_env,
+        index_alert,
+        index_config_from_env,
+        notify,
+        notify_config_from_env,
+    )
+
+    draft = AlertDraft(
+        title=f"contain: acción {data['action_type']} ejecutada",
+        severity="medium",
+        description=(
+            f"Acción {data['action_type']} sobre {data['target_type']}/"
+            f"{data['target_id']} ejecutada tras aprobación humana "
+            f"(propuesta {args.proposal_id}). Resultado: {resultado['result']}"
+        ),
+        agent_id=data["target_id"],
+        techniques=[],
+        source="contain",
+    )
+    try:
+        notify(notify_config_from_env(), draft)
+    except NotifyUnknownMethodError as exc:
+        print(f"⚠️  Método de recepción desconocido ({exc}): la alerta no se entregó.")
+    except NotifyTransportError as exc:
+        print(f"⚠️  Entrega de la alerta falló ({exc}).")
+    store = index_config_from_env()
+    if store is not None:
+        # index_alert solo levanta OpenSearchHttpError (status no-2xx) y
+        # NotifyTransportError (red): el cuerpo no se decodifica y la
+        # escritura al índice no pasa por el adaptador de lectura (que no
+        # la tiene).
+        from mamori.adapters.opensearch import OpenSearchHttpError
+
+        try:
+            index_alert(store, alert_index_from_env(), draft)
+        except OpenSearchHttpError as exc:
+            print(
+                f"⚠️  El SIEM respondió con error ({exc.detail}): "
+                "la alerta no se registró."
+            )
+        except NotifyTransportError:
+            print(
+                "⚠️  No se pudo contactar al indexer: la alerta no se registró."
+            )
     return 0
 
 
