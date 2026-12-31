@@ -6,6 +6,7 @@ audit verify. Sin red: adaptadores y LLM parcheados; SQLite en tmp.
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 from typing import Any
 
@@ -906,6 +907,231 @@ def test_cmd_register_probe_con_caso_inexistente_sale_1(
     )
     assert r == 1
     assert "El caso no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# deploy-honeypot (despliegue de honeypots: propuesta al gate vía registro de
+# honeypots — la ejecución es un paso humano aparte: contain despacha el
+# comando AR del manager, con variantes Windows y Linux)
+# ---------------------------------------------------------------------------
+
+# Variables de entorno relevantes para la ejecución de honeypots (hermeticidad:
+# el registro de producción lee el entorno — se limpian antes de fijar el env
+# del test).
+_HONEYPOT_ENV_VARS = (
+    "MAMORI_WAZUH_HOST",
+    "MAMORI_WAZUH_PORT",
+    "MAMORI_WAZUH_USER",
+    "MAMORI_WAZUH_PASSWORD",
+    "MAMORI_AR_HONEYPOT_DEPLOY",
+    "MAMORI_AR_HONEYPOT_RETIRE",
+    "MAMORI_DARKTRACE_URL",
+    "MAMORI_DARKTRACE_PUBLIC_TOKEN",
+    "MAMORI_DARKTRACE_PRIVATE_TOKEN",
+)
+
+
+def _limpiar_env_honeypot(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in _HONEYPOT_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    for var in _NOTIFY_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+
+
+def _proponer_honeypot(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    case_id: str = "case-p",
+    host: str = "host-01",
+    name: str = "canary-share-01",
+) -> tuple[str, str]:
+    """Crea el caso y propone el despliegue de un honeypot. Devuelve
+    (database, id de la propuesta pendiente)."""
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case(case_id, "Honeypot de prueba", [])
+    _limpiar_env_honeypot(monkeypatch)
+    r = cli.cmd_deploy_honeypot(
+        _args(
+            database=db,
+            case_id=case_id,
+            host=host,
+            name=name,
+            kind="share canario",
+            placement="directorio compartido de invitados",
+        )
+    )
+    assert r == 0
+    actions = CaseGraph(db).query_nodes(node_type=NODE_TYPE_ACTION)
+    assert len(actions) == 1
+    return db, actions[0].id
+
+
+def _aprobar(db: str, proposal_id: str) -> None:
+    """Aprobación humana de la propuesta (mismo log derivado del grafo)."""
+    from mamori.core.approval import ApprovalGate
+    from mamori.core.policy import PolicyEngine
+
+    gate = ApprovalGate(
+        graph=CaseGraph(db),
+        audit=AuditLog(f"{db}.audit.db"),
+        policy=PolicyEngine(),
+    )
+    gate.approve(proposal_id, "cristian")
+
+
+def test_cmd_deploy_honeypot_propone_el_despliegue_al_gate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    db, proposal_id = _proponer_honeypot(tmp_path, monkeypatch)
+    out = capsys.readouterr().out
+    assert "Honeypot propuesto" in out
+    assert "honeypot_deploy" in out
+    assert proposal_id  # la propuesta lleva identificador
+    # La ejecución es un paso humano aparte: nada se ejecuta aquí.
+    assert "aprobación humana" in out
+    # Voz honesta: «dispatched» = el manager lo aceptó; la ejecución en el
+    # endpoint la registra el agente (no se promete lo que el framework no
+    # puede afirmar).
+    assert "active-responses.log" in out
+    # Propuesta pendiente en el grafo con la metadata del diseño (el log
+    # firmado registra la decisión exacta).
+    node = CaseGraph(db).query_nodes(node_type=NODE_TYPE_ACTION)[0]
+    data = json.loads(node.data)
+    assert data["action_type"] == "honeypot_deploy"
+    assert data["target_type"] == "host"
+    assert data["target_id"] == "host-01"
+    assert data["params"] == {
+        "name": "canary-share-01",
+        "kind": "share canario",
+        "placement": "directorio compartido de invitados",
+    }
+    assert data["reversible"] is True
+    # El log firmado registró la propuesta (agente prevent/esquema 2).
+    audit = AuditLog(f"{db}.audit.db")
+    assert any(e.action == "propose_action" for e in audit.entries())
+
+
+def test_cmd_deploy_honeypot_con_caso_inexistente_sale_1(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+    _limpiar_env_honeypot(monkeypatch)
+    r = cli.cmd_deploy_honeypot(
+        _args(
+            database=db,
+            case_id="fantasma",
+            host="host-01",
+            name="canary-share-01",
+            kind=None,
+            placement=None,
+        )
+    )
+    assert r == 1
+    assert "El caso no existe" in capsys.readouterr().out
+
+
+def test_cmd_contain_ejecuta_honeypot_con_wazuh_de_produccion(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """Con MAMORI_WAZUH_* + MAMORI_AR_HONEYPOT_DEPLOY la acción aprobada se
+    despacha de verdad (PUT /active-response con el comando del manager y el
+    nombre del honeypot como argumento): resultado honesto «dispatched»."""
+    from mamori import cli
+    from mamori.adapters.wazuh import client as wazuh_client
+
+    db, proposal_id = _proponer_honeypot(tmp_path, monkeypatch)
+    _aprobar(db, proposal_id)
+    monkeypatch.setenv("MAMORI_WAZUH_HOST", "wazuh.local")
+    monkeypatch.setenv("MAMORI_WAZUH_USER", "soc")
+    monkeypatch.setenv("MAMORI_WAZUH_PASSWORD", "s3cr3t")
+    monkeypatch.setenv("MAMORI_AR_HONEYPOT_DEPLOY", "honeypot-deploy")
+    stub = _StubWazuhSend(
+        [
+            ("POST", "/security/user/auth", 200, '{"data": {"token": "TOKEN123"}}'),
+            (
+                "PUT",
+                "/active-response",
+                200,
+                '{"message": "Command dispatched", "error": 0}',
+            ),
+        ]
+    )
+    monkeypatch.setattr(wazuh_client, "_send", stub)
+    r = cli.cmd_contain(
+        _args(
+            database=db,
+            audit_database=f"{db}.audit.db",
+            proposal_id=proposal_id,
+            scope=["host-01"],
+        )
+    )
+    out = capsys.readouterr().out
+    assert r == 0
+    assert "Ejecutada:" in out
+    assert "dispatched" in out
+    # El despacho real: PUT /active-response con el comando del manager, el
+    # agente objetivo y el nombre del honeypot como argumento (no una
+    # simulación).
+    put = [req for req in stub.requests if req["method"] == "PUT"]
+    assert len(put) == 1
+    assert put[0]["url"].endswith("/active-response")
+    body = put[0]["json_body"] or {}
+    assert body["command"] == "honeypot-deploy"
+    assert body["agents_list"] == ["host-01"]
+    assert body["arguments"] == ["canary-share-01"]
+    assert body["custom"] is True
+
+
+def test_cmd_contain_deniega_tipado_sin_comando_ar_de_honeypot(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """Sin MAMORI_AR_HONEYPOT_DEPLOY no hay comando AR: la escritura rehúsa
+    tipada (denegar por defecto), nunca se simula un éxito."""
+    from mamori import cli
+
+    db, proposal_id = _proponer_honeypot(tmp_path, monkeypatch)
+    _aprobar(db, proposal_id)
+    monkeypatch.setenv("MAMORI_WAZUH_HOST", "wazuh.local")
+    monkeypatch.setenv("MAMORI_WAZUH_USER", "soc")
+    monkeypatch.setenv("MAMORI_WAZUH_PASSWORD", "s3cr3t")
+    r = cli.cmd_contain(
+        _args(
+            database=db,
+            audit_database=f"{db}.audit.db",
+            proposal_id=proposal_id,
+            scope=["host-01"],
+        )
+    )
+    assert r == 1
+    assert "no está configurado" in capsys.readouterr().out
+
+
+def test_cmd_contain_honeypot_deniega_tipado_sin_configuracion_wazuh(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """Sin MAMORI_WAZUH_HOST no hay camino hacia sistemas externos: la
+    escritura rehúsa tipada (denegar por defecto), nunca se simula un éxito."""
+    from mamori import cli
+
+    db, proposal_id = _proponer_honeypot(tmp_path, monkeypatch)
+    _aprobar(db, proposal_id)
+    r = cli.cmd_contain(
+        _args(
+            database=db,
+            audit_database=f"{db}.audit.db",
+            proposal_id=proposal_id,
+            scope=["host-01"],
+        )
+    )
+    assert r == 1
+    assert "manager Wazuh no configurado (MAMORI_WAZUH_HOST)" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

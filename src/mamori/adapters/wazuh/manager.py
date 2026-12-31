@@ -6,6 +6,9 @@ Despacho por registro (espejo de ``guarded_write`` de Blood):
 
 - sondas (register/unregister_probe) → escrituras de inventario
   (POST/DELETE /agents, en ``inventory``);
+- honeypots (honeypot_deploy/honeypot_retire) → PUT /active-response con el
+  comando AR custom que define el manager (variantes Windows y Linux las
+  define el manager; el wire es idéntico);
 - contención → PUT /active-response;
 - yara y tipos fuera de registro → denegación tipada (yara no tiene endpoint
   AR en Wazuh: requiere un backend YARA aparte).
@@ -44,7 +47,9 @@ from mamori.adapters.wazuh.inventory import inventory_write
 from mamori.core.action import (
     get_action_spec,
     get_gate_spec,
+    get_honeypot_spec,
     get_registration_spec,
+    is_honeypot_reversible,
     is_registration_reversible,
     is_reversible,
 )
@@ -75,12 +80,19 @@ class ActiveResponseConfig:
     disable_account: str
     #: enable_account → comando AR inverso (default vacío → denegación tipada).
     enable_account: str
+    #: honeypot_deploy → comando AR custom del manager (sin default: el
+    #: manager define el comando con variantes Windows y Linux; sin él,
+    #: denegación tipada — no hay script stock de honeypot en Wazuh).
+    honeypot_deploy: str
+    #: honeypot_retire → comando AR inverso del manager (sin default →
+    #: denegación tipada).
+    honeypot_retire: str
 
 
 def active_response_config_from_env() -> ActiveResponseConfig:
     """Configuración de AR leída del entorno (``MAMORI_AR_*``). Defaults stock
-    documentados; las inversas sin default (el API no revierte scripts
-    stock)."""
+    documentados; las inversas y los honeypots sin default (el API no revierte
+    scripts stock y el comando de honeypot lo define el manager)."""
 
     def _var(name: str, default: str) -> str:
         return os.environ.get(name, "") or default
@@ -92,6 +104,8 @@ def active_response_config_from_env() -> ActiveResponseConfig:
         unblock=_var("MAMORI_AR_UNBLOCK", ""),
         disable_account=_var("MAMORI_AR_DISABLE", "disable-account"),
         enable_account=_var("MAMORI_AR_ENABLE", ""),
+        honeypot_deploy=_var("MAMORI_AR_HONEYPOT_DEPLOY", ""),
+        honeypot_retire=_var("MAMORI_AR_HONEYPOT_RETIRE", ""),
     )
 
 
@@ -137,6 +151,23 @@ def _require_agent(params: dict[str, Any] | None) -> str:
             'falta el agente objetivo en params (campo "agent")'
         )
     return agent
+
+
+def _require_name(params: dict[str, Any] | None) -> str:
+    """Extrae el nombre del honeypot de los params. El comando AR lo recibe
+    como argumento (el script del manager nombra el decoy con él). Sin
+    nombre → ``WazuhWriteDeniedError`` (denegar por defecto: no se adivina el
+    nombre)."""
+    if not params:
+        raise WazuhWriteDeniedError(
+            "falta el nombre del honeypot en params (campo \"name\")"
+        )
+    name = params.get("name")
+    if not isinstance(name, str) or not name:
+        raise WazuhWriteDeniedError(
+            "falta el nombre del honeypot en params (campo \"name\")"
+        )
+    return name
 
 
 def _ar_message(text: str) -> str:
@@ -238,6 +269,65 @@ def _containment_write(
     }
 
 
+def _honeypot_write(
+    cfg: WazuhConfig,
+    ar: ActiveResponseConfig,
+    action_type: str,
+    target_id: str,
+    params: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Despliegue de honeypots vía active-response (PUT /active-response): el
+    comando AR lo define el manager (comando custom con variantes Windows y
+    Linux — el wire es idéntico para ambos; la ejecución en el endpoint la
+    registra el agente en active-responses.log, así que "dispatched" solo
+    afirma que el manager lo aceptó y lo releyó al agente).
+
+    El nombre del honeypot viaja como primer argumento (el script del manager
+    lo usa para nombrar el decoy). Denegar por defecto: sin host, sin comando
+    AR configurado o sin nombre en params → error tipado."""
+    if not cfg.host:
+        raise WazuhWriteDeniedError(
+            "manager Wazuh no configurado (MAMORI_WAZUH_HOST)"
+        )
+    name = _require_name(params)
+    if action_type == "honeypot_deploy":
+        command = ar.honeypot_deploy
+    else:
+        command = ar.honeypot_retire
+    if not command:
+        raise WazuhWriteDeniedError(
+            f"el comando AR de '{action_type}' no está configurado "
+            "(MAMORI_AR_HONEYPOT_DEPLOY / MAMORI_AR_HONEYPOT_RETIRE): define "
+            "el comando custom en el manager con variantes Windows y Linux"
+        )
+    token = authenticate(cfg)
+    # Cuerpo wire (mismo formato que la contención): command + agents_list
+    # (array de ids) + arguments (array; el nombre del honeypot viaja en
+    # primero) + custom.
+    payload = {
+        "command": command,
+        "agents_list": [target_id],
+        "arguments": [name],
+        "custom": True,
+    }
+    status, body = client._send(
+        "PUT",
+        f"https://{cfg.host}:{cfg.port}/active-response",
+        headers={"Authorization": f"Bearer {token}"},
+        json_body=payload,
+        verify_ssl=cfg.verify_ssl,
+    )
+    client._check_status(status)
+    text = client._decode_body(body)
+    return {
+        "command": command,
+        "agent": target_id,
+        "outcome": "dispatched",
+        "message": _ar_message(text),
+        "honeypot": name,
+    }
+
+
 def _guarded_write(
     cfg: WazuhConfig,
     ar: ActiveResponseConfig,
@@ -246,8 +336,9 @@ def _guarded_write(
     params: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Despacho unificado de escrituras: enruta por registro. Inventario
-    (sondas) → escrituras de inventario; contención → active-response (yara →
-    denegación: sin endpoint AR en Wazuh); fuera de ambas tablas → denegación
+    (sondas) → escrituras de inventario; honeypots → active-response con el
+    comando custom del manager; contención → active-response (yara →
+    denegación: sin endpoint AR en Wazuh); fuera de las tablas → denegación
     por defecto.
 
     Ramas defensivas: el adaptador solo se construye para tipos
@@ -256,6 +347,8 @@ def _guarded_write(
     (denegar por defecto sin adivinar — espejo del NoAdapter de Blood)."""
     if get_registration_spec(action_type) is not None:
         return inventory_write(cfg, action_type, params)
+    if get_honeypot_spec(action_type) is not None:
+        return _honeypot_write(cfg, ar, action_type, target_id, params)
     if get_action_spec(action_type) is not None:
         if action_type in ("yara_scan", "yara_scan_cancel"):
             raise WazuhWriteDeniedError(
@@ -271,9 +364,11 @@ class WazuhManagerAdapter(ActionAdapter):
     la puerta de aprobación hacia las escrituras reales.
 
     Despacha por registro: sondas (register/unregister_probe) →
-    POST/DELETE /agents; contención → PUT /active-response; yara y tipos fuera
-    de registro → denegación. La clave que devuelve el manager en el alta de
-    sondas NUNCA sale de este paquete.
+    POST/DELETE /agents; honeypots (honeypot_deploy/honeypot_retire) →
+    PUT /active-response con el comando custom del manager; contención →
+    PUT /active-response; yara y tipos fuera de registro → denegación. La
+    clave que devuelve el manager en el alta de sondas NUNCA sale de este
+    paquete.
 
     Denegar por defecto: un tipo no despachable rehúsa la construcción
     (``ValueError`` — espejo del NoAdapter de Blood: el adaptador solo existe
@@ -303,8 +398,10 @@ class WazuhManagerAdapter(ActionAdapter):
 
     @property
     def reversible(self) -> bool:
-        return is_reversible(self.action_type) or is_registration_reversible(
-            self.action_type
+        return (
+            is_reversible(self.action_type)
+            or is_registration_reversible(self.action_type)
+            or is_honeypot_reversible(self.action_type)
         )
 
     def execute(self, target: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -312,17 +409,21 @@ class WazuhManagerAdapter(ActionAdapter):
 
     def reverse(self, target: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         # La inversa sale del registro unificado (simetría mutua): registrar
-        # ↔ desregistrar (inventario) o aislar ↔ desaislar / bloquear ↔
-        # desbloquear / deshabilitar ↔ habilitar (contención).
+        # ↔ desregistrar (inventario), desplegar ↔ retirar honeypot o aislar
+        # ↔ desaislar / bloquear ↔ desbloquear / deshabilitar ↔ habilitar
+        # (contención).
         return _guarded_write(self.cfg, self.ar, self._inverse_type, target, params)
 
 
 #: Tipos despachables por la capa unificada: las dos sondas del registro de
-#: inventario + la contención con endpoint de active-response en Wazuh (yara
+#: inventario, los dos honeypots del registro de honeypots (comando AR custom
+#: del manager) y la contención con endpoint de active-response en Wazuh (yara
 #: queda fuera: requiere un backend YARA aparte).
 _MANAGER_TYPES = (
     "register_probe",
     "unregister_probe",
+    "honeypot_deploy",
+    "honeypot_retire",
     "isolate_host",
     "unisolate_host",
     "block_indicator",

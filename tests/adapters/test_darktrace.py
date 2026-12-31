@@ -406,6 +406,8 @@ def _ar_cfg() -> ActiveResponseConfig:
         unblock="",
         disable_account="disable-account",
         enable_account="",
+        honeypot_deploy="",
+        honeypot_retire="",
     )
 
 

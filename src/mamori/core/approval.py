@@ -30,6 +30,7 @@ from mamori.core.action import (
     get_gate_spec,
     is_action_reversible,
     is_external_reversible,
+    is_honeypot_reversible,
     is_registration_reversible,
     is_reversible,
 )
@@ -116,22 +117,23 @@ class ApprovalGate:
         reversible y coincidir con su tipo de objetivo. Proponer es actividad de
         nivel 1 (PROPOSE).
         """
-        # Spec unificada: contención, registro de inventario Wazuh o registro
-        # externo (las tablas siguen siendo independientes; la puerta lee sin
-        # mezclar). Fuera de las tres tablas: denegar por defecto.
+        # Spec unificada: contención, registro de inventario Wazuh, registro
+        # externo o registro de honeypots (las tablas siguen siendo
+        # independientes; la puerta lee sin mezclar). Fuera de las cuatro
+        # tablas: denegar por defecto.
         gate_spec = get_gate_spec(action_type)
         if gate_spec is None:
             raise ApprovalError(
                 f"tipo de acción no registrado (denegar por defecto): {action_type!r}"
             )
-        # Validación de tipo: registro de contención, de inventario Wazuh o de
-        # respuesta externa (Darktrace...). Fuera de las tres tablas: denegar por
-        # defecto. La simetría mutua se exige a toda acción reversible; la única
-        # excepción es la declaración explícita del registro externo
-        # (darktrace_block_traffic: reversible False — las acciones manuales de
-        # Antigena expiran por duración y retirarla antes exige el codeid, que
-        # solo existe tras ejecutar: se propone, pero revert la deniega tipado y
-        # el desbloqueo es manual en el panel).
+        # Validación de tipo: registro de contención, de inventario Wazuh, de
+        # respuesta externa (Darktrace...) o de honeypots. Fuera de las cuatro
+        # tablas: denegar por defecto. La simetría mutua se exige a toda acción
+        # reversible; la única excepción es la declaración explícita del
+        # registro externo (darktrace_block_traffic: reversible False — las
+        # acciones manuales de Antigena expiran por duración y retirarla antes
+        # exige el codeid, que solo existe tras ejecutar: se propone, pero
+        # revert la deniega tipado y el desbloqueo es manual en el panel).
         declared_irreversible = False
         external_spec = get_external_spec(action_type)
         if external_spec is not None:
@@ -140,6 +142,7 @@ class ApprovalGate:
             not is_reversible(action_type)
             and not is_registration_reversible(action_type)
             and not is_external_reversible(action_type)
+            and not is_honeypot_reversible(action_type)
             and not declared_irreversible
         ):
             raise ApprovalError(f"la acción {action_type!r} no tiene inversa definida")
@@ -288,13 +291,15 @@ class ApprovalGate:
 
         data = self._proposal_data(proposal_id)
         action_type = data["action_type"]
-        # Spec unificada: contención, registro de inventario Wazuh o registro
-        # externo (misma disciplina de simetría mutua en las tres tablas).
+        # Spec unificada: contención, registro de inventario Wazuh, registro
+        # externo o registro de honeypots (misma disciplina de simetría mutua
+        # en las cuatro tablas).
         gate_spec = get_gate_spec(action_type)
         if gate_spec is None or not (
             is_reversible(action_type)
             or is_registration_reversible(action_type)
             or is_external_reversible(action_type)
+            or is_honeypot_reversible(action_type)
         ):
             raise ApprovalError(f"la acción {action_type!r} no es reversible")
 

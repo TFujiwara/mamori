@@ -851,6 +851,76 @@ def cmd_register_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# deploy-honeypot (despliegue de honeypots: propuesta al gate vía registro de
+# honeypots — la ejecución es un paso humano aparte)
+# ---------------------------------------------------------------------------
+
+
+def cmd_deploy_honeypot(args: argparse.Namespace) -> int:
+    """Despliegue de honeypots: propone el despliegue de un honeypot/decoy
+    (`honeypot_deploy`) al gate vía el registro de honeypots (cuarto registro
+    explícito — la contención sigue cerrada en ocho tipos). La propuesta
+    queda pendiente de aprobación humana; la ejecución es un paso humano
+    aparte: contain despacha por active-response del manager — el comando AR
+    lo define el manager (variantes Windows y Linux; el wire es idéntico y la
+    ejecución en el endpoint la registra el agente en
+    active-responses.log).
+
+    Denegar por defecto: caso inexistente es error; el tipo va cableado al
+    registro (nunca texto libre del operador)."""
+    from mamori.core.approval import ApprovalError, ApprovalGate
+    from mamori.core.audit import AuditLog
+    from mamori.core.policy import PolicyEngine
+
+    graph = CaseGraph(args.database)
+    # Producto Prevention: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(
+        _derived_audit(args.database), agent="prevent", profile="prevention"
+    )
+    # El caso debe existir (la propuesta se cuelga de él).
+    if graph.get_case(args.case_id) is None:
+        print(f"❌ El caso no existe: {args.case_id}")
+        return 1
+    gate = ApprovalGate(graph=graph, audit=audit, policy=PolicyEngine())
+    # params: name (viaja como argumento AR — el script del manager nombra el
+    # decoy con él) + metadata del diseño (kind/placement, para el registro de
+    # auditoría firmado).
+    params: dict[str, Any] = {"name": args.name}
+    if args.kind:
+        params["kind"] = args.kind
+    if args.placement:
+        params["placement"] = args.placement
+    try:
+        node = gate.propose(
+            args.case_id,
+            "honeypot_deploy",
+            "host",
+            args.host,
+            params=params,
+            agent="prevention",
+        )
+    except ApprovalError as e:
+        print(f"⛔ {e}")
+        return 1
+    except PermissionError as e:
+        print(f"⛔ {e}")
+        return 1
+    print(
+        f"🍯 Honeypot propuesto: {node['id']} · honeypot_deploy sobre "
+        f"host/{args.host} (nombre: {args.name})"
+    )
+    print("⏳ Espera tu aprobación humana (bandeja de Aprobaciones).")
+    print(
+        "La ejecución es un paso humano aparte: contain despacha por "
+        "active-response del manager (comando AR con variantes Windows y "
+        "Linux definido en el manager; «dispatched» = el manager lo aceptó, "
+        "la ejecución en el endpoint la registra el agente en "
+        "active-responses.log)."
+    )
+    return 0
+
+
 def cmd_detect(args: argparse.Namespace) -> int:
     """detect (fuentes de detección externas: interpretación de alertas
     NDR/EDR/XDR y propuesta de respuesta al gate — la ejecución es un paso
@@ -1275,6 +1345,34 @@ def main():
         help="IP propuesta (sin ella, Wazuh usa su default 'any')",
     )
 
+    # subcomando: deploy-honeypot (despliegue de honeypots: propuesta al gate
+    # vía registro de honeypots — la ejecución es un paso humano aparte)
+    honeypot_parser = subparsers.add_parser(
+        "deploy-honeypot",
+        help="Proponer el despliegue de un honeypot/decoy vía active-response (registro de honeypots)",
+    )
+    honeypot_parser.add_argument(
+        "--case", dest="case_id", required=True,
+        help="Caso al que se cuelga la propuesta (debe existir)",
+    )
+    honeypot_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    honeypot_parser.add_argument(
+        "--host", required=True,
+        help="Host (agente Wazuh) donde se despliega el decoy",
+    )
+    honeypot_parser.add_argument(
+        "--name", required=True,
+        help="Nombre del honeypot (viaja como argumento del comando AR)",
+    )
+    honeypot_parser.add_argument(
+        "--kind", default=None,
+        help="Tipo de decoy (metadata de auditoría; p. ej. 'share canario')",
+    )
+    honeypot_parser.add_argument(
+        "--placement", default=None,
+        help="Dónde se coloca y por qué (metadata de auditoría)",
+    )
+
     # subcomando: detect (fuentes de detección externas: interpretación de
     # alertas NDR/EDR/XDR + propuesta al gate — la ejecución es un paso
     # humano aparte)
@@ -1337,6 +1435,8 @@ def main():
         sys.exit(cmd_prevent(args))
     elif args.command == "register-probe":
         sys.exit(cmd_register_probe(args))
+    elif args.command == "deploy-honeypot":
+        sys.exit(cmd_deploy_honeypot(args))
     elif args.command == "detect":
         sys.exit(cmd_detect(args))
     elif args.command == "chat":

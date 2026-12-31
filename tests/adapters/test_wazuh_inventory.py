@@ -31,8 +31,8 @@ def _cfg() -> WazuhConfig:
 
 def _ar_cfg() -> ActiveResponseConfig:
     """Config de active-response de prueba: forward con defaults stock,
-    inversas sin configurar (el API no revierte scripts stock → denegación
-    tipada)."""
+    inversas y honeypots sin configurar (el API no revierte scripts stock y
+    el comando de honeypot lo define el manager → denegación tipada)."""
     return ActiveResponseConfig(
         isolate="host-isolation",
         unisolate="",
@@ -40,6 +40,8 @@ def _ar_cfg() -> ActiveResponseConfig:
         unblock="",
         disable_account="disable-account",
         enable_account="",
+        honeypot_deploy="",
+        honeypot_retire="",
     )
 
 

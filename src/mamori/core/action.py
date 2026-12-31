@@ -110,8 +110,8 @@ def is_reversible(action_type: str) -> bool:
 @dataclass(frozen=True)
 class RegistrationSpec:
     """Spec de una escritura de inventario Wazuh. Registro SEPARADO del de
-    contención (que sigue cerrado en ocho tipos): toda escritura fuera de
-    ambas tablas se deniega. Misma disciplina: simetría mutua (la inversa
+    contención (que sigue cerrado en ocho tipos): toda escritura fuera de las
+    cuatro tablas se deniega. Misma disciplina: simetría mutua (la inversa
     debe existir y apuntar de vuelta)."""
 
     action_type: str
@@ -182,7 +182,7 @@ def all_registration_specs() -> list[RegistrationSpec]:
 class ExternalSpec:
     """Spec de una acción de respuesta externa (paneles NDR/EDR/XDR: Antigena
     de Darktrace, etc.). TERCER registro, separado del de contención y del de
-    inventario: toda escritura fuera de las tres tablas se deniega. Misma
+    inventario: toda escritura fuera de las cuatro tablas se deniega. Misma
     disciplina: registro explícito y simetría mutua cuando la acción es
     reversible; la reversibilidad se DECLARA por tipo (no toda acción externa
     es reversible: ver darktrace_block_traffic)."""
@@ -277,13 +277,100 @@ def all_external_specs() -> list[ExternalSpec]:
     return specs
 
 
+# ---------------------------------------------------------------------------
+# Registro explícito de honeypots/decoys (cuarto registro explícito)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HoneypotSpec:
+    """Spec de una acción de despliegue de honeypot/decoy. CUARTO registro,
+    separado del de contención, del de inventario y del externo: toda
+    escritura fuera de las cuatro tablas se deniega. Misma disciplina:
+    registro explícito y simetría mutua (desplegar ↔ retirar — ambas
+    direcciones son comandos AR que define el manager; sin comando
+    configurado, denegación tipada)."""
+
+    action_type: str
+    inverse_type: str
+    target_type: str  # host (el decoy se coloca en el host del agente)
+    description: str = ""
+    #: Contrato de params que exige el transporte para esta acción (mismo
+    #: mecanismo que el params_hint del registro de contención).
+    params_hint: str = ""
+
+
+HONEYPOT_REGISTRY: dict[str, HoneypotSpec] = {
+    "honeypot_deploy": HoneypotSpec(
+        action_type="honeypot_deploy",
+        inverse_type="honeypot_retire",
+        target_type="host",
+        description=(
+            "Despliega un honeypot/decoy en un host vía active-response de "
+            "Wazuh (comando AR custom del manager; el wire es idéntico en "
+            "agentes Windows y Linux — las variantes de script las define el "
+            "manager)"
+        ),
+        params_hint=(
+            'params: {"name": "<nombre del honeypot>", "kind": "opcional", '
+            '"placement": "opcional"}'
+        ),
+    ),
+    "honeypot_retire": HoneypotSpec(
+        action_type="honeypot_retire",
+        inverse_type="honeypot_deploy",
+        target_type="host",
+        description=(
+            "Retira un honeypot/decoy desplegado en un host (comando AR "
+            "inverso del manager; sin comando configurado se deniega)"
+        ),
+        params_hint='params: {"name": "<nombre del honeypot>"}',
+    ),
+}
+
+
+def get_honeypot_spec(action_type: str) -> HoneypotSpec | None:
+    """Devuelve la HoneypotSpec registrada para `action_type` o None si no
+    existe (denegar por defecto)."""
+    return HONEYPOT_REGISTRY.get(action_type)
+
+
+def is_known_honeypot(action_type: str) -> bool:
+    """¿Existe `action_type` en el registro de honeypots?"""
+    return get_honeypot_spec(action_type) is not None
+
+
+def is_honeypot_reversible(action_type: str) -> bool:
+    """Simetría mutua en el registro de honeypots (desplegar ↔ retirar: la
+    inversa existe y apunta de vuelta)."""
+    spec = get_honeypot_spec(action_type)
+    if spec is None:
+        return False
+    inverse = get_honeypot_spec(spec.inverse_type)
+    if inverse is None:
+        return False
+    return inverse.inverse_type == action_type
+
+
+def all_honeypot_specs() -> list[HoneypotSpec]:
+    """El registro de honeypots completo, en orden de declaración."""
+    specs: list[HoneypotSpec] = []
+    for action_type in ("honeypot_deploy", "honeypot_retire"):
+        spec = get_honeypot_spec(action_type)
+        if spec is not None:
+            specs.append(spec)
+    return specs
+
+
 def is_action_reversible(action_type: str) -> bool:
-    """¿La acción existe en alguna de las tres tablas y su registro declara
-    reversibilidad con simetría mutua? (contención, inventario o externo)."""
+    """¿La acción existe en alguna de las cuatro tablas y su registro declara
+    reversibilidad con simetría mutua? (contención, inventario, externo o
+    honeypots)."""
     return (
         is_reversible(action_type)
         or is_registration_reversible(action_type)
         or is_external_reversible(action_type)
+        or is_honeypot_reversible(action_type)
     )
 
 
@@ -295,9 +382,9 @@ def is_action_reversible(action_type: str) -> bool:
 @dataclass(frozen=True)
 class GateSpec:
     """Lectura unificada de la puerta: la spec de un `action_type` desde
-    cualquiera de los registros explícitos (contención, inventario, externo).
-    Las tablas siguen siendo independientes; esto solo unifica la lectura para
-    la puerta sin mezclarlas."""
+    cualquiera de los registros explícitos (contención, inventario, externo,
+    honeypots). Las tablas siguen siendo independientes; esto solo unifica la
+    lectura para la puerta sin mezclarlas."""
 
     action_type: str
     inverse_type: str
@@ -307,9 +394,10 @@ class GateSpec:
 
 def get_gate_spec(action_type: str) -> GateSpec | None:
     """Busca `action_type` en el registro de contención y, si no está, en el
-    de inventario y, si no está, en el externo. Las tablas siguen siendo
+    de inventario, el externo y el de honeypots. Las tablas siguen siendo
     independientes: esto solo unifica la lectura para la puerta
-    (propose/revert). Fuera de las tres tablas: None (denegar por defecto)."""
+    (propose/revert). Fuera de las cuatro tablas: None (denegar por
+    defecto)."""
     spec = get_action_spec(action_type)
     if spec is not None:
         return GateSpec(
@@ -333,5 +421,13 @@ def get_gate_spec(action_type: str) -> GateSpec | None:
             inverse_type=external.inverse_type,
             target_type=external.target_type,
             description=external.description,
+        )
+    honeypot = get_honeypot_spec(action_type)
+    if honeypot is not None:
+        return GateSpec(
+            action_type=honeypot.action_type,
+            inverse_type=honeypot.inverse_type,
+            target_type=honeypot.target_type,
+            description=honeypot.description,
         )
     return None

@@ -14,13 +14,17 @@ from mamori.agents.responder import ResponderAgent
 from mamori.core.action import (
     ACTION_REGISTRY,
     all_external_specs,
+    all_honeypot_specs,
     all_registration_specs,
     get_external_spec,
     get_gate_spec,
+    get_honeypot_spec,
     get_registration_spec,
     is_action_reversible,
     is_external_reversible,
+    is_honeypot_reversible,
     is_known_external,
+    is_known_honeypot,
     is_known_registration,
     is_registration_reversible,
     is_reversible,
@@ -135,7 +139,38 @@ class TestRegistry:
         assert not is_registration_reversible("delete_everything")
         assert len(all_registration_specs()) == 2
 
-    def test_get_gate_spec_unifies_the_three_tables_without_mixing_them(self):
+    # -- Registro de honeypots (cuarto registro explícito) -------------------
+
+    def test_honeypot_registry_denies_by_default(self):
+        assert is_known_honeypot("honeypot_deploy")
+        assert is_known_honeypot("honeypot_retire")
+        # Fuera del registro de honeypots: ni contención, ni inventario, ni
+        # inventado.
+        assert not is_known_honeypot("isolate_host")
+        assert not is_known_honeypot("register_probe")
+        assert not is_known_honeypot("delete_everything")
+        assert get_honeypot_spec("delete_everything") is None
+
+    def test_mutual_symmetry_in_the_honeypot_registry(self):
+        # desplegar ↔ retirar: la inversa existe y apunta de vuelta.
+        assert is_honeypot_reversible("honeypot_deploy")
+        assert is_honeypot_reversible("honeypot_retire")
+        # La contención no es reversible por el registro de honeypots.
+        assert not is_honeypot_reversible("isolate_host")
+        assert not is_honeypot_reversible("delete_everything")
+        assert len(all_honeypot_specs()) == 2
+
+    def test_honeypot_actions_declare_params_contract(self):
+        # El nombre viaja como argumento AR: el registro lleva el contrato de
+        # params (la guía del prompt y la coerción del adaptador son el mismo
+        # dato).
+        for action_type in ("honeypot_deploy", "honeypot_retire"):
+            spec = get_honeypot_spec(action_type)
+            assert spec is not None
+            assert spec.params_hint, f"{action_type} debe llevar contrato"
+            assert "name" in spec.params_hint
+
+    def test_get_gate_spec_unifies_the_four_tables_without_mixing_them(self):
         # Contención: resuelve desde el registro de contención.
         spec = get_gate_spec("isolate_host")
         assert spec is not None
@@ -152,7 +187,13 @@ class TestRegistry:
         assert external.action_type == "darktrace_block_traffic"
         assert external.target_type == "device"
         assert external.inverse_type == ""
-        # Fuera de las tres tablas: None (denegar por defecto).
+        # Honeypots: resuelve desde el registro de honeypots.
+        honeypot = get_gate_spec("honeypot_deploy")
+        assert honeypot is not None
+        assert honeypot.action_type == "honeypot_deploy"
+        assert honeypot.target_type == "host"
+        assert honeypot.inverse_type == "honeypot_retire"
+        # Fuera de las cuatro tablas: None (denegar por defecto).
         assert get_gate_spec("delete_everything") is None
         assert get_gate_spec("") is None
 
@@ -187,10 +228,11 @@ class TestRegistry:
         # Declarada no reversible: ninguna simetría la rescata.
         assert not is_external_reversible("darktrace_block_traffic")
         assert not is_external_reversible("delete_everything")
-        # Lectura unificada de reversibilidad en las tres tablas.
+        # Lectura unificada de reversibilidad en las cuatro tablas.
         assert is_action_reversible("isolate_host")
         assert is_action_reversible("register_probe")
         assert is_action_reversible("darktrace_tag_device")
+        assert is_action_reversible("honeypot_deploy")
         assert not is_action_reversible("darktrace_block_traffic")
 
     def test_external_registry_is_complete_in_declaration_order(self):
@@ -317,6 +359,52 @@ class TestInventoryRegistration:
         gate.approve(proposal["id"], "ana")
         result = gate.execute(proposal["id"])
         assert result["status"] == "executed"
+
+
+# ── Honeypots en la puerta (cuarto registro — despliegue vía AR) ──────────────
+
+
+class TestHoneypotDeployment:
+    def test_deploy_approve_execute_and_revert(self):
+        # Proponer → aprobar → ejecutar → revertir vía la acción inversa del
+        # registro de honeypots.
+        _, audit, _, gate = _stack(level=PermissionLevel.ACT_APPROVED)
+        gate.adapters["honeypot_deploy"] = _StubActionAdapter("honeypot_deploy")
+        # Proponer el despliegue (nivel 1): params con el nombre (viaja como
+        # argumento AR) + metadata del diseño.
+        proposal = gate.propose(
+            case_id="case-r",
+            action_type="honeypot_deploy",
+            target_type="host",
+            target_id="host-01",
+            params={"name": "canary-share-01", "kind": "share canario"},
+            agent="prevention",
+        )
+        assert proposal["status"] == "proposed"
+        # Reversibilidad honesta: computada del registro (desplegar ↔ retirar).
+        assert proposal["reversible"] is True
+        decision = gate.approve(proposal["id"], approver="ana")
+        assert decision["status"] == "approved"
+        result = gate.execute(proposal["id"])
+        assert result["status"] == "executed"
+        # Revertir mediante la acción inversa del registro de honeypots.
+        reverted = gate.revert(proposal["id"], approver="ana")
+        assert reverted["status"] == "reverted"
+        assert reverted["inverse_type"] == "honeypot_retire"
+        # El log firmado registró todo y la cadena verifica.
+        assert audit.verify_chain() is True
+
+    def test_honeypot_deploy_acts_on_hosts(self):
+        _, _, _, gate = _stack()
+        # honeypot_deploy actúa sobre hosts, no sobre probes: el tipo existe
+        # pero el objetivo no cuadra (denegar por defecto).
+        with pytest.raises(ApprovalError, match="actúa sobre host"):
+            gate.propose(
+                case_id="case-r",
+                action_type="honeypot_deploy",
+                target_type="probe",
+                target_id="sonda-01",
+            )
 
 
 # ── Respuestas externas en la puerta (registro Darktrace) ─────────────────────

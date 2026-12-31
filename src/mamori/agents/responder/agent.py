@@ -32,8 +32,8 @@ def allowed_actions_prompt() -> str:
     modelo: cada acción con su tipo de objetivo, su inversa y el contrato de
     params cuando el transporte exige uno (el modelo ve qué debe llevar
     params antes de proponer). Superficies visibles: registro de contención +
-    registro externo (respuestas NDR/EDR/XDR); el registro de inventario tiene
-    su propio comando y no se ve desde aquí."""
+    registro externo (respuestas NDR/EDR/XDR); el registro de inventario y el
+    de honeypots tienen sus propios comandos y no se ven desde aquí."""
     lines = []
     for spec in ACTION_REGISTRY.values():
         hint = f" · {spec.params_hint}" if spec.params_hint else ""

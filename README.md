@@ -59,11 +59,13 @@ interactiva; la ejecución exige nivel 2 activado explícitamente con
 (HMAC-SHA256). El camino de ejecución de la CLI (`mamori contain` y
 `mamori respond --enable-response`) cablea la capa de producción desde el
 entorno: `WazuhManagerAdapter` (contención vía active-response de Wazuh +
-alta/baja de sondas, `MAMORI_WAZUH_*`/`MAMORI_AR_*`) y `DarktraceAdapter`
-(respuestas NDR/EDR/XDR: Antigena y tags, `MAMORI_DARKTRACE_*`). Sin
-configuración, las escrituras rehúsan tipadas — nunca se simula un éxito
-(denegar por defecto); yara exige un backend aparte. EDR/firewall/identidad
-adicionales son integración de la organización.
+alta/baja de sondas + despliegue de honeypots, `MAMORI_WAZUH_*`/`MAMORI_AR_*`)
+y `DarktraceAdapter` (respuestas NDR/EDR/XDR: Antigena y tags,
+`MAMORI_DARKTRACE_*`). Sin configuración, las escrituras rehúsan tipadas —
+nunca se simula un éxito (denegar por defecto); yara exige un backend aparte
+y el comando AR de honeypots lo define el manager (variantes Windows y
+Linux). EDR/firewall/identidad adicionales son integración de la
+organización.
 
 ## Línea de comandos (v1.0)
 
@@ -84,6 +86,7 @@ completa en [`docs/cli.md`](docs/cli.md).
 | `mamori prevent` | Prevention (prevención, propuestas) | Analiza el scope vivo, propone contramedidas al gate y diseña honeypots/sondas (nunca despliega) |
 | `mamori detect` | — (responder) | Interpreta detecciones externas (Darktrace) y propone respuesta al gate |
 | `mamori register-probe` | — (prevención) | Propone el alta de una sonda Wazuh (otra puerta) |
+| `mamori deploy-honeypot` | — (prevención) | Propone el despliegue de un honeypot/decoy vía active-response (otra puerta) |
 | `mamori chat` | — | REPL con un producto, las detecciones externas o el orquestador |
 
 ## Qué ha cambiado (espejo de la línea Blood)
@@ -110,8 +113,13 @@ mecanismo `blood run` no aplica). Lo que llegó:
   dato hostil.
 - **Prevención**: análisis de scope vivo, contramedidas al gate y
   **diseños** de honeypots/decoys y planes de sonda — artefactos de
-  decisión humana, el agente nunca los despliega (`mamori prevent`); alta
-  de sondas (`mamori register-probe`, registro de inventario).
+  decisión humana (`mamori prevent`); alta de sondas (`mamori
+  register-probe`, registro de inventario) y **despliegue de honeypots**
+  (`mamori deploy-honeypot`, cuarto registro explícito — `HoneypotSpec`:
+  desplegar↔retirar con simetría mutua). El agente de prevención solo
+  diseña: el despliegue pasa por la puerta (aprobación humana + comando AR
+  del manager con variantes Windows y Linux; sin configuración, denegar
+  tipado — nunca se simula un éxito).
 - **Detecciones externas**: módulo vendor-agnóstico (`mamori.detections`),
   adaptador Darktrace (firma HMAC-SHA1, GET /modelbreaches normalizado sin
   inventar identidad, Antigena manual y tags), tercer registro explícito
