@@ -95,8 +95,12 @@ identificador: nunca texto libre. La puerta vuelve a comprobar estado
 aprobado, alcance explícito y límite de ritmo antes de ejecutar. Contain no
 cambia el estado de un caso a «contenido» por sí solo: ejecuta la acción
 aprobada y deja el rastro en el registro de auditoría (agente `contain`,
-perfil `responder`). El adaptador de referencia es dry-run: EDR/firewall/
-identidad reales son integración de la organización.
+perfil `responder`). El adaptador de referencia es dry-run: existen capas de
+producción tipadas (`WazuhManagerAdapter` para contención y sondas,
+`DarktraceAdapter` para respuestas NDR/EDR/XDR), pero ninguna superficie las
+monta por defecto — `contain` no toca sistemas reales hasta que el operador
+inyecte el registro. EDR/firewall/identidad adicionales son integración de
+la organización.
 
 ```bash
 mamori contain --proposal-id <id-de-la-accion> --scope host-01
@@ -168,6 +172,88 @@ clave no se firma (denegar por defecto).
 ```bash
 MAMORI_PLUGIN_KEY=<clave> mamori sign-plugin ./mi-plugin
 ```
+
+## Comandos de prevención, detecciones y chat
+
+Cuatro comandos que ahora viven en las dos versiones (espejo de la línea
+Blood — paridad completa): prevención, detecciones externas, alta de sondas
+y chat.
+
+### `mamori prevent` — análisis de scope y contramedidas al gate
+
+Perfil prevención. Analiza el scope vivo (manager Wazuh + telemetría del
+indexer), propone contramedidas al gate (nivel 1: propone, no ejecuta) y
+devuelve diseños de honeypots y planes de sonda. Nunca despliega nada: los
+honeypots y las sondas son artefactos para decisión humana; ejecutar
+cualquier contramedida es un paso humano aparte (`contain`, con aprobación).
+
+```bash
+mamori prevent --case case-123456
+```
+
+| Flag | Significado |
+|------|-------------|
+| `--case` | Caso al que se cuelgan las propuestas (debe existir) |
+| `--database` | Grafo del caso |
+| `--model` | `ollama` (default) u `openai` |
+
+### `mamori detect` — detecciones externas al gate
+
+Lee las fuentes de detección externas (costura vendor-agnóstica: Darktrace
+primero), renderiza los hechos con procedencia —dato hostil marcado como
+tal— y propone UNA respuesta al gate (nivel 1). La respuesta puede ir
+contra el panel externo (registro Darktrace: `darktrace_block_traffic`,
+`darktrace_tag_device`/`darktrace_untag_device`). Nada se ejecuta: la
+respuesta es un paso humano aparte (`contain`, con aprobación y alcance).
+
+```bash
+MAMORI_DARKTRACE_URL=... MAMORI_DARKTRACE_PUBLIC_TOKEN=... \
+MAMORI_DARKTRACE_PRIVATE_TOKEN=... mamori detect --case case-123456
+```
+
+| Flag | Significado |
+|------|-------------|
+| `--case` | Caso al que se cuelga la propuesta (debe existir) |
+| `--database` | Grafo del caso |
+| `--model` | `ollama` (default) u `openai` |
+
+Sin configuración (`MAMORI_DARKTRACE_*`) o con la fuente caída, deniega
+tipado: nunca un listado vacío que parezca «sin detecciones».
+
+### `mamori register-probe` — proponer el alta de una sonda
+
+Propone el alta de una sonda (`register_probe`) en el registro de
+inventario: la puerta valida y la propuesta queda pendiente de aprobación
+humana. La ejecución es un paso humano aparte (`contain`): alta la sonda en
+el manager Wazuh (POST /agents); la clave devuelta nunca se registra.
+
+```bash
+mamori register-probe --case case-123456 --name sonda-01 --ip 10.0.0.9
+```
+
+| Flag | Significado |
+|------|-------------|
+| `--case` | Caso al que se cuelga la propuesta (debe existir) |
+| `--database` | Grafo del caso |
+| `--name` | Nombre de la sonda (agente Wazuh) |
+| `--ip` | IP propuesta (ausente: Wazuh usa su default «any») |
+
+### `mamori chat` — REPL con producto, detecciones u orquestador
+
+Conversación multi-turno con un producto, con la lectura de detecciones
+externas (`detect`) o con el orquestador sobre el núcleo compartido. El chat
+es analítico: las acciones de nivel 2 siguen el flujo de aprobación existente
+— el comando no las propone ni aprueba. Salida: «salir», «quit» o «exit» (o
+fin de entrada).
+
+```bash
+mamori chat --target all
+```
+
+| Flag | Significado |
+|------|-------------|
+| `--target` | `watch`, `hunt`, `harden`, `contain`, `detect` o `all` |
+| `--model` | `ollama` (default) u `openai` |
 
 ## Modelo de seguridad de la CLI
 
