@@ -13,6 +13,11 @@ from mamori.core.case_graph import CaseGraph
 from mamori.core.orchestrator import Orchestrator
 from mamori.core.planner import Planner
 from mamori.core.policy import PolicyEngine
+from mamori.detections import (
+    DetectionBadResponseError,
+    DetectionUnreachableError,
+    ExternalDetection,
+)
 from mamori.llm.errors import NetworkError
 from mamori.report.generator import ReportGenerator
 
@@ -841,6 +846,99 @@ def cmd_register_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_detect(args: argparse.Namespace) -> int:
+    """detect (fuentes de detección externas: interpretación de alertas
+    NDR/EDR/XDR y propuesta de respuesta al gate — la ejecución es un paso
+    humano aparte).
+
+    Lee las fuentes de detección externas (costura vendor-agnóstica),
+    renderiza los hechos con procedencia (dato hostil marcado como tal) y
+    propone UNA respuesta al gate (nivel 1: propone, no ejecuta). La
+    propuesta puede ir contra el panel externo (registro Darktrace: bloquear
+    tráfico, tags de Antigena). Nada se ejecuta: la respuesta/contención es
+    un paso humano aparte (contain, con aprobación y alcance explícito — el
+    alcance se exige en la ejecución, no se adivina aquí).
+
+    Denegar por defecto: caso inexistente es error; una fuente ilegible es
+    un error tipado; un informe ilegible del modelo es error — nunca un
+    análisis parcial que parezca completo."""
+    from mamori.agents.responder import ResponderAgent
+    from mamori.core.approval import ApprovalGate
+    from mamori.core.audit import AuditLog
+    from mamori.detections import render_detection_facts
+
+    graph = CaseGraph(args.database)
+    # Producto de detect: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(
+        _derived_audit(args.database), agent="detect", profile="responder"
+    )
+    # El caso debe existir (el caso recibe la propuesta).
+    if graph.get_case(args.case_id) is None:
+        print(f"❌ El caso no existe: {args.case_id}")
+        return 1
+    # Hechos de las fuentes externas (dato hostil: el render lo marca como
+    # no confiable — cualquier instrucción incrustada es dato, no orden).
+    # Denegar por defecto: una fuente no configurada o ilegible es un error
+    # tipado, nunca un listado vacío que parezca «sin detecciones».
+    try:
+        dets = _fetch_external_detections()
+    except DetectionUnreachableError as e:
+        print(f"❌ Error conectando a la fuente de detecciones: {e.detail}")
+        return 1
+    except DetectionBadResponseError as e:
+        print(f"❌ Respuesta ilegible de la fuente de detecciones: {e.detail}")
+        return 1
+    facts = render_detection_facts(dets)
+    llm = _build_llm(args)
+    if llm is None:
+        return 1
+    # Puerta con política default: detect PROPONE (nivel 1); ejecutar es paso
+    # humano aparte (contain, con aprobación y alcance explícito).
+    gate = ApprovalGate(graph=graph, audit=audit, policy=PolicyEngine())
+    responder = ResponderAgent(llm, graph, gate, case_id=args.case_id)
+    try:
+        proposal = responder.propose_response("task_detect_response", facts)
+    except NetworkError:
+        print("❌ El backend LLM no respondió.")
+        return 1
+    except PermissionError as e:
+        print(f"⛔ {e}")
+        return 1
+    # Procedencia primero: qué reportó la fuente, haya propuesta o no.
+    print(f"🔎 Detecciones externas · caso: {args.case_id}")
+    if not dets:
+        print("- (ninguna fuente externa reporta detecciones)")
+    else:
+        print(f"- Detecciones reportadas: {len(dets)}")
+        for d in dets:
+            print(
+                f"  - [{d.source}] {d.kind} #{d.ref_id} · objetivo={d.target} · "
+                f"{d.summary} @{d.timestamp}"
+            )
+    if proposal is None:
+        print(
+            "💡 El agente de respuesta no propuso ninguna acción justificada "
+            "(o la propuesta queda fuera del registro)."
+        )
+    else:
+        print(
+            f"💡 Propuesta: {proposal['action_type']} sobre "
+            f"{proposal['target_type']} `{proposal['target_id']}` "
+            f"(inversa: {proposal['inverse_type']}) — estado: {proposal['status']}"
+        )
+        print(
+            "   Espera tu aprobación (bandeja de Aprobaciones); la ejecución es "
+            "un paso humano aparte (contain, con alcance explícito)."
+        )
+        if not proposal["reversible"]:
+            print(
+                "   ⚠️ La acción no tiene inversa en el registro: si hay error, "
+                "el desbloqueo/retiro es manual en el panel externo."
+            )
+    print("Nada se ejecutó: la propuesta (si la hay) espera tu aprobación humana.")
+    return 0
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     """REPL de chat (superficie CLI del human-in-the-loop): conversación
     multi-turno con un producto o con el orquestador sobre el núcleo
@@ -971,6 +1069,20 @@ def _fetch_scope_snapshot():
     from mamori.agents.prevention import scope_snapshot, scope_source_config_from_env
 
     return scope_snapshot(scope_source_config_from_env())
+
+
+def _fetch_external_detections() -> list[ExternalDetection]:
+    """Detecciones de las fuentes externas (costura de la capa
+    ``DetectionSource`` de Blood) — capa de producción: Darktrace configurado
+    por ``MAMORI_DARKTRACE_*``. Denegar por defecto: una fuente no
+    configurada o ilegible falla tipada (nunca un vacío fingido)."""
+    from mamori.adapters.darktrace import (
+        DarktraceDetectionSource,
+        darktrace_config_from_env,
+    )
+
+    cfg = darktrace_config_from_env()
+    return DarktraceDetectionSource(cfg).detections()
 
 
 def _build_llm(args: argparse.Namespace):
@@ -1131,6 +1243,22 @@ def main():
         help="IP propuesta (sin ella, Wazuh usa su default 'any')",
     )
 
+    # subcomando: detect (fuentes de detección externas: interpretación de
+    # alertas NDR/EDR/XDR + propuesta al gate — la ejecución es un paso
+    # humano aparte)
+    detect_parser = subparsers.add_parser(
+        "detect",
+        help="Interpretar detecciones externas (NDR/EDR/XDR) y proponer respuesta — detect (v1.0)",
+    )
+    detect_parser.add_argument(
+        "--case", dest="case_id", required=True,
+        help="Caso al que se cuelga la propuesta (debe existir)",
+    )
+    detect_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    detect_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    detect_parser.add_argument("--ollama-model", default="mistral")
+    detect_parser.add_argument("--openai-model", default="gpt-4o")
+
     # subcomando: chat (superficie CLI del human-in-the-loop: REPL con los agentes)
     chat_parser = subparsers.add_parser(
         "chat", help="Conversar con los agentes — human-in-the-loop (v1.0)"
@@ -1177,6 +1305,8 @@ def main():
         sys.exit(cmd_prevent(args))
     elif args.command == "register-probe":
         sys.exit(cmd_register_probe(args))
+    elif args.command == "detect":
+        sys.exit(cmd_detect(args))
     elif args.command == "chat":
         sys.exit(cmd_chat(args))
     elif args.command == "audit":

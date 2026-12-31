@@ -13,9 +13,14 @@ from mamori.adapters.action import build_dry_run_registry
 from mamori.agents.responder import ResponderAgent
 from mamori.core.action import (
     ACTION_REGISTRY,
+    all_external_specs,
     all_registration_specs,
+    get_external_spec,
     get_gate_spec,
     get_registration_spec,
+    is_action_reversible,
+    is_external_reversible,
+    is_known_external,
     is_known_registration,
     is_registration_reversible,
     is_reversible,
@@ -130,7 +135,7 @@ class TestRegistry:
         assert not is_registration_reversible("delete_everything")
         assert len(all_registration_specs()) == 2
 
-    def test_get_gate_spec_unifies_both_tables_without_mixing_them(self):
+    def test_get_gate_spec_unifies_the_three_tables_without_mixing_them(self):
         # Contención: resuelve desde el registro de contención.
         spec = get_gate_spec("isolate_host")
         assert spec is not None
@@ -141,9 +146,60 @@ class TestRegistry:
         assert registration is not None
         assert registration.inverse_type == "unregister_probe"
         assert registration.target_type == "probe"
-        # Fuera de ambas tablas: None (denegar por defecto).
+        # Externo: resuelve desde el registro de respuesta externa.
+        external = get_gate_spec("darktrace_block_traffic")
+        assert external is not None
+        assert external.action_type == "darktrace_block_traffic"
+        assert external.target_type == "device"
+        assert external.inverse_type == ""
+        # Fuera de las tres tablas: None (denegar por defecto).
         assert get_gate_spec("delete_everything") is None
         assert get_gate_spec("") is None
+
+    def test_external_registry_declares_reversibility_by_type(self):
+        # darktrace_block_traffic: no reversible a declaración — las acciones
+        # manuales de Antigena expiran por duración y retirarla antes exige el
+        # codeid (que solo existe tras ejecutar): revert se deniega tipado y
+        # el desbloqueo es manual en el panel (decisión humana documentada).
+        block = get_external_spec("darktrace_block_traffic")
+        assert block is not None
+        assert not block.reversible
+        assert block.inverse_type == ""
+        assert block.target_type == "device"
+        # tag ↔ untag: simetría mutua (misma disciplina que contención e
+        # inventario).
+        tag = get_external_spec("darktrace_tag_device")
+        assert tag is not None
+        assert tag.reversible
+        assert tag.inverse_type == "darktrace_untag_device"
+        untag = get_external_spec("darktrace_untag_device")
+        assert untag is not None
+        assert untag.reversible
+        assert untag.inverse_type == "darktrace_tag_device"
+        # Desconocidos: denegar por defecto; los de contención no son externos.
+        assert not is_known_external("delete_everything")
+        assert not is_known_external("isolate_host")
+        assert not is_known_external("")
+
+    def test_is_external_reversible_requires_declaration_and_mutual_symmetry(self):
+        assert is_external_reversible("darktrace_tag_device")
+        assert is_external_reversible("darktrace_untag_device")
+        # Declarada no reversible: ninguna simetría la rescata.
+        assert not is_external_reversible("darktrace_block_traffic")
+        assert not is_external_reversible("delete_everything")
+        # Lectura unificada de reversibilidad en las tres tablas.
+        assert is_action_reversible("isolate_host")
+        assert is_action_reversible("register_probe")
+        assert is_action_reversible("darktrace_tag_device")
+        assert not is_action_reversible("darktrace_block_traffic")
+
+    def test_external_registry_is_complete_in_declaration_order(self):
+        # Registro externo completo, en orden de declaración.
+        all_specs = all_external_specs()
+        assert len(all_specs) == 3
+        assert all_specs[0].action_type == "darktrace_block_traffic"
+        assert all_specs[1].action_type == "darktrace_tag_device"
+        assert all_specs[2].action_type == "darktrace_untag_device"
 
 
 # ── Ciclo de vida ──────────────────────────────────────────────────────────────
@@ -261,6 +317,81 @@ class TestInventoryRegistration:
         gate.approve(proposal["id"], "ana")
         result = gate.execute(proposal["id"])
         assert result["status"] == "executed"
+
+
+# ── Respuestas externas en la puerta (registro Darktrace) ─────────────────────
+
+
+class TestExternalResponses:
+    def _gate_with_device_scope(self):
+        _, _, policy, gate = _stack(level=PermissionLevel.ACT_APPROVED)
+        policy.add_scope(ScopeRule(resource_type="device", resource_id="007"))
+        gate.adapters["darktrace_block_traffic"] = _StubActionAdapter(
+            "darktrace_block_traffic"
+        )
+        gate.adapters["darktrace_tag_device"] = _StubActionAdapter("darktrace_tag_device")
+        gate.adapters["darktrace_untag_device"] = _StubActionAdapter(
+            "darktrace_untag_device"
+        )
+        return gate
+
+    def test_unreversible_external_action_is_proposed(self):
+        # darktrace_block_traffic: el registro externo lo declara no
+        # reversible (Antigena expira por duración; retirarla antes exige el
+        # codeid). propose lo acepta — la decisión está documentada en el
+        # registro, no se adivina ni se finge.
+        gate = self._gate_with_device_scope()
+        proposal = gate.propose(
+            case_id="case-r",
+            action_type="darktrace_block_traffic",
+            target_type="device",
+            target_id="007",
+            params={"action": "connection", "duration": "600", "reason": "exfiltración"},
+        )
+        assert proposal["status"] == "proposed"
+        assert proposal["action_type"] == "darktrace_block_traffic"
+        assert proposal["target_type"] == "device"
+        assert proposal["target_id"] == "007"
+        # Reversibilidad honesta: computada del registro, no un True fijo.
+        assert not proposal["reversible"]
+
+    def test_revert_of_unreversible_external_action_is_denied(self):
+        # Ciclo completo: proponer → aprobar → ejecutar; revert se deniega
+        # (el registro declara la acción no reversible — nunca se finge una
+        # reversión; el desbloqueo manual en el panel es la decisión
+        # documentada).
+        gate = self._gate_with_device_scope()
+        proposal = gate.propose(
+            case_id="case-r",
+            action_type="darktrace_block_traffic",
+            target_type="device",
+            target_id="007",
+            params={"action": "connection", "duration": "600"},
+        )
+        gate.approve(proposal["id"], "ana")
+        result = gate.execute(proposal["id"])
+        assert result["status"] == "executed"
+        with pytest.raises(ApprovalError, match="no es reversible"):
+            gate.revert(proposal["id"], "ana")
+
+    def test_full_cycle_of_reversible_external_action(self):
+        gate = self._gate_with_device_scope()
+        proposal = gate.propose(
+            case_id="case-r",
+            action_type="darktrace_tag_device",
+            target_type="device",
+            target_id="007",
+            params={"tag": "Active Threat"},
+        )
+        assert proposal["status"] == "proposed"
+        assert proposal["reversible"]
+        gate.approve(proposal["id"], "ana")
+        result = gate.execute(proposal["id"])
+        assert result["status"] == "executed"
+        # Revert mediante la simetría mutua del registro externo.
+        reverted = gate.revert(proposal["id"], "ana")
+        assert reverted["status"] == "reverted"
+        assert reverted["inverse_type"] == "darktrace_untag_device"
 
 
 # ── Guards de aprobación humana ────────────────────────────────────────────────
@@ -461,3 +592,53 @@ class TestResponderAgent:
         assert "disable_account" in registry
         # isolate_host sigue en el registro (sin contrato de params que inventar).
         assert "- isolate_host" in registry
+
+    def test_prompt_includes_external_responses_with_honest_reversibility(self):
+        agent, _ = self._agent("")
+        registry = agent._allowed_actions_prompt()
+        # El registro externo (NDR/EDR/XDR) es superficie del responder: el
+        # modelo ve las tres acciones con su contrato de params.
+        assert "darktrace_block_traffic" in registry
+        assert "darktrace_tag_device" in registry
+        assert "darktrace_untag_device" in registry
+        assert 'params: {"tag"' in registry
+        # Reversibilidad honesta: la acción sin inversa declarada dice que no
+        # la tiene — el modelo no promete lo que el registro no da.
+        assert "inversa: ninguna — el desbloqueo es manual en el panel" in registry
+        # La simetría mutua de tag/untag se cita.
+        assert "inversa: darktrace_untag_device" in registry
+        assert "inversa: darktrace_tag_device" in registry
+
+    # Propuesta externa del modelo (darktrace_block_traffic sobre did 007).
+    EXTERNAL_PROPOSAL = (
+        '\n```json\n{\n  "action_type": "darktrace_block_traffic",\n'
+        '  "target_type": "device",\n  "target_id": "007",\n'
+        '  "params": {"action": "connection", "duration": "600", '
+        '"reason": "exfiltración"},\n'
+        '  "reasoning": "el modelo de exfiltración saltó sobre el dispositivo"\n'
+        "}\n```\n"
+    )
+
+    def test_external_proposal_stays_pending(self):
+        agent, gate = self._agent(self.EXTERNAL_PROPOSAL)
+        proposal = agent.propose_response(
+            "task-1", "model breach de exfiltración sobre did=007"
+        )
+        assert proposal is not None
+        # Pendiente: el agente NO la ejecuta ni la aprueba.
+        assert gate.get_status(proposal["id"]) == "proposed"
+        assert proposal["action_type"] == "darktrace_block_traffic"
+        assert proposal["target_type"] == "device"
+        assert proposal["target_id"] == "007"
+        # Reversibilidad honesta: computada del registro externo (no
+        # reversible).
+        assert not proposal["reversible"]
+
+    def test_inventory_is_not_responder_surface(self):
+        agent, _ = self._agent(
+            '```json\n{"action_type": "register_probe", "target_type": "agent", '
+            '"target_id": "sonda-01", "params": {"name": "sonda-01"}}\n```'
+        )
+        # register_probe tiene su propio comando (register-probe): el
+        # responder lo descarta aunque la puerta lo conozca.
+        assert agent.propose_response("task-1", "hay que dar de alta una sonda") is None

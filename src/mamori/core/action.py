@@ -174,6 +174,120 @@ def all_registration_specs() -> list[RegistrationSpec]:
 
 
 # ---------------------------------------------------------------------------
+# Registro explícito de respuestas externas (Darktrace y demás NDR/EDR/XDR)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ExternalSpec:
+    """Spec de una acción de respuesta externa (paneles NDR/EDR/XDR: Antigena
+    de Darktrace, etc.). TERCER registro, separado del de contención y del de
+    inventario: toda escritura fuera de las tres tablas se deniega. Misma
+    disciplina: registro explícito y simetría mutua cuando la acción es
+    reversible; la reversibilidad se DECLARA por tipo (no toda acción externa
+    es reversible: ver darktrace_block_traffic)."""
+
+    action_type: str
+    #: Inversa en el mismo registro (vacía cuando el registro declara la
+    #: acción no reversible).
+    inverse_type: str
+    #: device, indicator, account...
+    target_type: str
+    description: str = ""
+    #: Contrato de params que exige el transporte (mismo mecanismo que el
+    #: params_hint del registro de contención).
+    params_hint: str = ""
+    #: El registro declara si la acción tiene inversa con simetría mutua.
+    #: darktrace_block_traffic es False a declaración: las acciones manuales
+    #: de Antigena expiran por duración y retirarla antes exige el codeid que
+    #: solo existe tras ejecutar (la decisión está documentada, no se finge).
+    reversible: bool = False
+
+
+EXTERNAL_REGISTRY: dict[str, ExternalSpec] = {
+    "darktrace_block_traffic": ExternalSpec(
+        action_type="darktrace_block_traffic",
+        inverse_type="",  # sin inversa en el registro: desbloqueo manual
+        target_type="device",
+        description=(
+            "Bloquea tráfico de un dispositivo con Antigena manual "
+            "(acción 'connection' de RESPOND)."
+        ),
+        params_hint=(
+            'params: {"action": "connection"|"quarantine", "duration": '
+            '"segundos>0", "reason": "opcional"}'
+        ),
+        reversible=False,  # el desbloqueo es manual en el panel
+    ),
+    "darktrace_tag_device": ExternalSpec(
+        action_type="darktrace_tag_device",
+        inverse_type="darktrace_untag_device",
+        target_type="device",
+        description="Asigna un tag a un dispositivo (inventario/segmentación).",
+        params_hint='params: {"tag": "...", "duration": "opcional"}',
+        reversible=True,
+    ),
+    "darktrace_untag_device": ExternalSpec(
+        action_type="darktrace_untag_device",
+        inverse_type="darktrace_tag_device",
+        target_type="device",
+        description="Retira un tag de un dispositivo.",
+        params_hint='params: {"tag": "..."}',
+        reversible=True,
+    ),
+}
+
+
+def get_external_spec(action_type: str) -> ExternalSpec | None:
+    """Devuelve la ExternalSpec registrada para `action_type` o None si no
+    existe (denegar por defecto)."""
+    return EXTERNAL_REGISTRY.get(action_type)
+
+
+def is_known_external(action_type: str) -> bool:
+    """¿Existe `action_type` en el registro de respuesta externa?"""
+    return get_external_spec(action_type) is not None
+
+
+def is_external_reversible(action_type: str) -> bool:
+    """La reversibilidad se declara en el registro externo: la acción sin
+    inversa declarada NO es reversible (darktrace_block_traffic: el
+    desbloqueo es manual en el panel). Con inversa declarada, se exige
+    simetría mutua (misma disciplina que los otros registros)."""
+    spec = get_external_spec(action_type)
+    if spec is None or not spec.reversible:
+        return False
+    inverse = get_external_spec(spec.inverse_type)
+    if inverse is None:
+        return False
+    return inverse.inverse_type == action_type
+
+
+def all_external_specs() -> list[ExternalSpec]:
+    """El registro de respuesta externa completo, en orden de declaración."""
+    specs: list[ExternalSpec] = []
+    for action_type in (
+        "darktrace_block_traffic",
+        "darktrace_tag_device",
+        "darktrace_untag_device",
+    ):
+        spec = get_external_spec(action_type)
+        if spec is not None:
+            specs.append(spec)
+    return specs
+
+
+def is_action_reversible(action_type: str) -> bool:
+    """¿La acción existe en alguna de las tres tablas y su registro declara
+    reversibilidad con simetría mutua? (contención, inventario o externo)."""
+    return (
+        is_reversible(action_type)
+        or is_registration_reversible(action_type)
+        or is_external_reversible(action_type)
+    )
+
+
+# ---------------------------------------------------------------------------
 # Lectura unificada para la puerta (propose/revert)
 # ---------------------------------------------------------------------------
 
@@ -181,8 +295,8 @@ def all_registration_specs() -> list[RegistrationSpec]:
 @dataclass(frozen=True)
 class GateSpec:
     """Lectura unificada de la puerta: la spec de un `action_type` desde
-    cualquiera de los registros explícitos (contención, inventario). Las
-    tablas siguen siendo independientes; esto solo unifica la lectura para
+    cualquiera de los registros explícitos (contención, inventario, externo).
+    Las tablas siguen siendo independientes; esto solo unifica la lectura para
     la puerta sin mezclarlas."""
 
     action_type: str
@@ -193,7 +307,9 @@ class GateSpec:
 
 def get_gate_spec(action_type: str) -> GateSpec | None:
     """Busca `action_type` en el registro de contención y, si no está, en el
-    de inventario. Fuera de ambas tablas: None (denegar por defecto)."""
+    de inventario y, si no está, en el externo. Las tablas siguen siendo
+    independientes: esto solo unifica la lectura para la puerta
+    (propose/revert). Fuera de las tres tablas: None (denegar por defecto)."""
     spec = get_action_spec(action_type)
     if spec is not None:
         return GateSpec(
@@ -209,5 +325,13 @@ def get_gate_spec(action_type: str) -> GateSpec | None:
             inverse_type=registration.inverse_type,
             target_type=registration.target_type,
             description=registration.description,
+        )
+    external = get_external_spec(action_type)
+    if external is not None:
+        return GateSpec(
+            action_type=external.action_type,
+            inverse_type=external.inverse_type,
+            target_type=external.target_type,
+            description=external.description,
         )
     return None

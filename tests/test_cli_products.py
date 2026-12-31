@@ -19,6 +19,7 @@ from mamori.core.case_graph import (
     NODE_TYPE_RULE,
     CaseGraph,
 )
+from mamori.detections import ExternalDetection
 from mamori.llm.base import BaseLLM, LLMResult, Message
 from mamori.report.mitre_data import MitreDataMissing
 
@@ -690,6 +691,125 @@ def test_cmd_register_probe_con_caso_inexistente_sale_1(
     )
     assert r == 1
     assert "El caso no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# detect (fuentes de detección externas: interpretación + propuesta al gate)
+# ---------------------------------------------------------------------------
+
+# Propuesta externa del modelo para detect (darktrace_block_traffic sobre
+# did 007 — acción del registro externo, no reversible a declaración).
+DETECT_PROPOSE = (
+    '\n```json\n{\n  "action_type": "darktrace_block_traffic",\n'
+    '  "target_type": "device",\n  "target_id": "007",\n'
+    '  "params": {"action": "connection", "duration": "600", '
+    '"reason": "exfiltración de datos"},\n'
+    '  "reasoning": "el modelo de exfiltración saltó sobre un dispositivo '
+    'de producción"\n}\n```\n'
+)
+
+
+def _detect_dets() -> list[ExternalDetection]:
+    """Detección externa fija (la procedencia que ve el modelo y muestra el
+    CLI)."""
+    return [
+        ExternalDetection(
+            source="darktrace",
+            kind="model_breach",
+            ref_id="pbid-dt-1",
+            target="did=007 · prod-web · 10.0.0.5",
+            summary="modelo 'Data Exfiltration' · score 90",
+            timestamp="2026-01-02T03:04:05Z",
+            evidence='{"pbid": "pbid-dt-1"}',
+        )
+    ]
+
+
+def _detect_args(db: str, case_id: str) -> argparse.Namespace:
+    return _args(database=db, case_id=case_id, model="ollama")
+
+
+def test_cmd_detect_interpreta_detecciones_externas_y_propone_al_gate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-d", "Objetivo de prueba", [])
+    monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+    # El caso existe y recibe la propuesta (fuente Scripted + LLM fijo).
+    monkeypatch.setattr(cli, "_fetch_external_detections", lambda: _detect_dets())
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(DETECT_PROPOSE))
+    r = cli.cmd_detect(_detect_args(db, "case-d"))
+    out = capsys.readouterr().out
+    assert r == 0
+    # Procedencia primero: lo que reportó la fuente (dato hostil).
+    assert "Detecciones externas" in out
+    assert "pbid-dt-1" in out
+    assert "did=007" in out
+    # Propuesta pendiente en el gate (nivel 1: propone, no ejecuta).
+    assert "darktrace_block_traffic" in out
+    assert "Espera tu aprobación" in out
+    # Reversibilidad honesta: el registro la declara no reversible → aviso
+    # explícito (el desbloqueo es manual en el panel).
+    assert "no tiene inversa" in out
+    assert "Nada se ejecutó" in out
+    # El caso recibió la propuesta (nodo de acción en el grafo).
+    graph = CaseGraph(db)
+    assert len(graph.query_nodes(node_type=NODE_TYPE_ACTION)) == 1
+
+
+def test_cmd_detect_con_caso_inexistente_sale_1(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-d", "Objetivo de prueba", [])
+    monkeypatch.setattr(cli, "_fetch_external_detections", lambda: _detect_dets())
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(DETECT_PROPOSE))
+    r = cli.cmd_detect(_detect_args(db, "fantasma"))
+    assert r == 1
+    assert "El caso no existe" in capsys.readouterr().out
+
+
+def test_cmd_detect_con_fuente_caida_sale_1_nunca_un_vacio_fingido(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+    from mamori.detections import DetectionUnreachableError
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-d", "Objetivo de prueba", [])
+
+    def _caida() -> list[ExternalDetection]:
+        raise DetectionUnreachableError("la fuente de detecciones está caída")
+
+    monkeypatch.setattr(cli, "_fetch_external_detections", _caida)
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(DETECT_PROPOSE))
+    r = cli.cmd_detect(_detect_args(db, "case-d"))
+    assert r == 1
+    assert "fuente de detecciones" in capsys.readouterr().out
+
+
+def test_cmd_detect_sin_propuesta_sale_0_el_modelo_no_propone_nada(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-d", "Objetivo de prueba", [])
+    monkeypatch.setattr(cli, "_fetch_external_detections", lambda: _detect_dets())
+    monkeypatch.setattr(
+        cli, "_build_llm", lambda args: _StubLLM("lo siento, no puedo ayudarte")
+    )
+    r = cli.cmd_detect(_detect_args(db, "case-d"))
+    out = capsys.readouterr().out
+    assert r == 0
+    # La procedencia se muestra igual (qué reportó la fuente); el modelo no
+    # propuso nada justificada.
+    assert "pbid-dt-1" in out
+    assert "no propuso ninguna acción justificada" in out
 
 
 # ---------------------------------------------------------------------------

@@ -25,7 +25,14 @@ import json
 import time
 from typing import Any
 
-from mamori.core.action import get_gate_spec, is_registration_reversible, is_reversible
+from mamori.core.action import (
+    get_external_spec,
+    get_gate_spec,
+    is_action_reversible,
+    is_external_reversible,
+    is_registration_reversible,
+    is_reversible,
+)
 from mamori.core.audit import AuditLog
 from mamori.core.case_graph import NODE_TYPE_ACTION, CaseGraph
 from mamori.core.policy import PermissionLevel, PolicyEngine
@@ -109,16 +116,31 @@ class ApprovalGate:
         reversible y coincidir con su tipo de objetivo. Proponer es actividad de
         nivel 1 (PROPOSE).
         """
-        # Spec unificada: contención o registro de inventario Wazuh (las
-        # tablas siguen siendo independientes; la puerta lee sin mezclar).
-        # Fuera de ambas tablas: denegar por defecto.
+        # Spec unificada: contención, registro de inventario Wazuh o registro
+        # externo (las tablas siguen siendo independientes; la puerta lee sin
+        # mezclar). Fuera de las tres tablas: denegar por defecto.
         gate_spec = get_gate_spec(action_type)
         if gate_spec is None:
             raise ApprovalError(
                 f"tipo de acción no registrado (denegar por defecto): {action_type!r}"
             )
-        if not is_reversible(action_type) and not is_registration_reversible(
-            action_type
+        # Validación de tipo: registro de contención, de inventario Wazuh o de
+        # respuesta externa (Darktrace...). Fuera de las tres tablas: denegar por
+        # defecto. La simetría mutua se exige a toda acción reversible; la única
+        # excepción es la declaración explícita del registro externo
+        # (darktrace_block_traffic: reversible False — las acciones manuales de
+        # Antigena expiran por duración y retirarla antes exige el codeid, que
+        # solo existe tras ejecutar: se propone, pero revert la deniega tipado y
+        # el desbloqueo es manual en el panel).
+        declared_irreversible = False
+        external_spec = get_external_spec(action_type)
+        if external_spec is not None:
+            declared_irreversible = not external_spec.reversible
+        if (
+            not is_reversible(action_type)
+            and not is_registration_reversible(action_type)
+            and not is_external_reversible(action_type)
+            and not declared_irreversible
         ):
             raise ApprovalError(f"la acción {action_type!r} no tiene inversa definida")
         if target_type != gate_spec.target_type:
@@ -135,7 +157,8 @@ class ApprovalGate:
             "target_type": target_type,
             "target_id": target_id,
             "level": int(PermissionLevel.ACT_APPROVED),
-            "reversible": True,
+            # Reversibilidad honesta: computada del registro, no un True fijo.
+            "reversible": is_action_reversible(action_type),
             "inverse_type": gate_spec.inverse_type,
             "params": params or {},
             "evidence_node_ids": evidence_node_ids or [],
@@ -265,11 +288,13 @@ class ApprovalGate:
 
         data = self._proposal_data(proposal_id)
         action_type = data["action_type"]
-        # Spec unificada: contención o registro de inventario Wazuh (misma
-        # disciplina de simetría mutua en ambas tablas).
+        # Spec unificada: contención, registro de inventario Wazuh o registro
+        # externo (misma disciplina de simetría mutua en las tres tablas).
         gate_spec = get_gate_spec(action_type)
         if gate_spec is None or not (
-            is_reversible(action_type) or is_registration_reversible(action_type)
+            is_reversible(action_type)
+            or is_registration_reversible(action_type)
+            or is_external_reversible(action_type)
         ):
             raise ApprovalError(f"la acción {action_type!r} no es reversible")
 

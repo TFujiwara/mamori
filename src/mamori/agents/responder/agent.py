@@ -16,7 +16,12 @@ import json
 import re
 from typing import Any
 
-from mamori.core.action import ACTION_REGISTRY, get_action_spec
+from mamori.core.action import (
+    ACTION_REGISTRY,
+    all_external_specs,
+    get_action_spec,
+    get_external_spec,
+)
 from mamori.core.approval import ApprovalError, ApprovalGate
 from mamori.core.case_graph import CaseGraph
 from mamori.llm.base import BaseLLM, Message
@@ -26,13 +31,29 @@ def allowed_actions_prompt() -> str:
     """Renderiza el registro de acciones permitido para el prompt del
     modelo: cada acción con su tipo de objetivo, su inversa y el contrato de
     params cuando el transporte exige uno (el modelo ve qué debe llevar
-    params antes de proponer)."""
+    params antes de proponer). Superficies visibles: registro de contención +
+    registro externo (respuestas NDR/EDR/XDR); el registro de inventario tiene
+    su propio comando y no se ve desde aquí."""
     lines = []
     for spec in ACTION_REGISTRY.values():
         hint = f" · {spec.params_hint}" if spec.params_hint else ""
         lines.append(
             f"- {spec.action_type} (objetivo: {spec.target_type}; inversa: "
             f"{spec.inverse_type}): {spec.description}{hint}"
+        )
+    for spec in all_external_specs():
+        hint = f" · {spec.params_hint}" if spec.params_hint else ""
+        # Reversibilidad honesta: la acción sin inversa declarada dice que no
+        # la tiene (el desbloqueo es manual en el panel) — el modelo no
+        # promete lo que el registro no da.
+        inverse = (
+            spec.inverse_type
+            if spec.inverse_type
+            else "ninguna — el desbloqueo es manual en el panel"
+        )
+        lines.append(
+            f"- {spec.action_type} (objetivo: {spec.target_type}; inversa: "
+            f"{inverse}): {spec.description}{hint}"
         )
     return "\n".join(lines)
 
@@ -110,12 +131,22 @@ class ResponderAgent:
         if not action_type:
             return None  # el modelo no propone acción justificada
 
+        # Denegar por defecto: tipo de acción fuera de las superficies que
+        # este agente conoce: registro de contención + registro externo
+        # (respuestas NDR/EDR/XDR). El registro de inventario tiene su propio
+        # comando (register-probe): el responder no lo propone.
+        target_default = None
         spec = get_action_spec(str(action_type))
-        if spec is None:
-            # Denegar por defecto: tipo de acción fuera del registro explícito.
+        if spec is not None:
+            target_default = spec.target_type
+        else:
+            external_spec = get_external_spec(str(action_type))
+            if external_spec is not None:
+                target_default = external_spec.target_type
+        if target_default is None:
             return None
 
-        target_type = str(proposal.get("target_type") or spec.target_type)
+        target_type = str(proposal.get("target_type") or target_default)
         target_id = str(proposal.get("target_id") or "")
         if not target_id:
             return None  # sin objetivo no se puede proponer
