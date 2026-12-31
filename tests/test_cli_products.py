@@ -451,3 +451,129 @@ def test_audit_verify_derivado_del_grafo(tmp_path, capsys):
     assert r == 0
     out = capsys.readouterr().out
     assert "responder→contain" in out
+
+# ---------------------------------------------------------------------------
+# chat (REPL de la superficie CLI sobre el núcleo compartido)
+# ---------------------------------------------------------------------------
+
+
+class _MockChatLLM(BaseLLM):
+    """LLM determinista con enrutado por palabra clave (espejo de
+    LLM.Mock de Blood): mimikatz → análisis de lsass."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[Message]] = []
+
+    def chat(self, messages: list[Message]) -> LLMResult:
+        self.calls.append(messages)
+        last = messages[-1].content.lower()
+        if "mimikatz" in last:
+            return LLMResult(text="Análisis: lsass accesado de forma anómala.")
+        return LLMResult(text="Análisis completado.")
+
+    def chat_stream(self, messages: list[Message]):
+        yield self.chat(messages).text
+
+
+def _chat_args(target: str, model: str) -> argparse.Namespace:
+    """Args de chat (mismo patrón que el resto de tests del CLI)."""
+    return argparse.Namespace(
+        target=target,
+        model=model,
+        ollama_model="llama3",
+        openai_model="gpt-4o-mini",
+    )
+
+
+def _lines_have(lines: str, needle: str) -> bool:
+    """¿El texto de salida contiene la subcadena? (helper de tests)."""
+    return needle in lines
+
+
+def test_cmd_chat_conversa_multi_turno_y_termina_con_salir(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from mamori import cli
+
+    inputs = ["analiza mimikatz en prod-web-server", "salir"]
+    monkeypatch.setattr("builtins.input", lambda prompt="": inputs.pop(0))
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _MockChatLLM())
+    r = cli.cmd_chat(_chat_args("watch", "ollama"))
+    out = capsys.readouterr().out
+    assert r == 0
+    # Cabecera con objetivo + respuesta del mock (mimikatz → lsass)
+    # + despedida. El historial vive en la sesión (núcleo chat).
+    assert _lines_have(out, "objetivo: watch")
+    assert _lines_have(out, "lsass")
+    assert _lines_have(out, "Sesión de chat cerrada")
+
+
+def test_cmd_chat_termina_cuando_el_guion_se_agota(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from mamori import cli
+
+    inputs = ["¿qué ves en el scope?"]
+
+    def _input(prompt: str = "") -> str:
+        if inputs:
+            return inputs.pop(0)
+        raise EOFError  # guion agotado = EOF (Ctrl-D)
+
+    monkeypatch.setattr("builtins.input", _input)
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _MockChatLLM())
+    r = cli.cmd_chat(_chat_args("all", "ollama"))
+    out = capsys.readouterr().out
+    assert r == 0
+    # Un turno y fin: sin «salir» en el guion, el agotamiento (EOF)
+    # cierra la sesión limpiamente.
+    assert _lines_have(out, "Sesión de chat cerrada")
+
+
+def test_cmd_chat_objetivo_o_modelo_desconocido_es_error_tipado(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from mamori import cli
+
+    # Denegar por defecto: lo desconocido no es un fallback silencioso.
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    r = cli.cmd_chat(_chat_args("nope", "ollama"))
+    out = capsys.readouterr().out
+    assert r == 1
+    assert _lines_have(out, "Objetivo no reconocido")
+    r2 = cli.cmd_chat(_chat_args("watch", "gpt4o"))
+    out2 = capsys.readouterr().out
+    assert r2 == 1
+    assert _lines_have(out2, "Modelo no reconocido")
+
+
+def test_cmd_chat_fallo_del_backend_mensaje_tipado_y_sesion_continua(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from mamori import cli
+    from mamori.llm.errors import NetworkError
+
+    class _FlakyLLM(BaseLLM):
+        """Backend que falla el primer turno y responde el segundo."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages: list[Message]) -> LLMResult:
+            self.calls += 1
+            if self.calls == 1:
+                raise NetworkError("backend caído")
+            return LLMResult(text="Análisis completado.")
+
+        def chat_stream(self, messages: list[Message]):
+            raise NetworkError("backend caído")
+
+    inputs = ["analiza mimikatz", "¿y qué más ves?", "salir"]
+    monkeypatch.setattr("builtins.input", lambda prompt="": inputs.pop(0))
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _FlakyLLM())
+    r = cli.cmd_chat(_chat_args("watch", "ollama"))
+    out = capsys.readouterr().out
+    assert r == 0
+    # Mensaje tipado y la sesión continúa: el turno siguiente sí responde.
+    assert _lines_have(out, "El backend LLM no respondió; la sesión continúa.")
+    assert _lines_have(out, "Análisis completado")

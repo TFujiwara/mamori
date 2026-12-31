@@ -8,10 +8,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from mamori.chat import ChatTarget, chat_target_name, chat_turn, new_session
 from mamori.core.case_graph import CaseGraph
 from mamori.core.orchestrator import Orchestrator
 from mamori.core.planner import Planner
 from mamori.core.policy import PolicyEngine
+from mamori.llm.errors import NetworkError
 from mamori.report.generator import ReportGenerator
 
 
@@ -602,6 +604,65 @@ def cmd_contain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_chat(args: argparse.Namespace) -> int:
+    """REPL de chat (superficie CLI del human-in-the-loop): conversación
+    multi-turno con un producto o con el orquestador sobre el núcleo
+    compartido (``mamori.chat``).
+
+    El chat es analítico: las acciones de nivel 2 siguen el flujo de
+    aprobación existente (ApprovalGate) — este comando no las propone ni
+    las aprueba.
+
+    Denegar por defecto: objetivo o modelo desconocidos son error tipado
+    (code 1), nunca un fallback silencioso; un fallo del backend
+    (``NetworkError``) es un mensaje tipado y la sesión continúa (el
+    historial no cambia — ``chat_turn`` solo añade en éxito). Línea vacía
+    o Ctrl-D (EOF) cierran la sesión; la salida explícita es «salir»
+    (también quit/exit)."""
+    targets = {
+        "watch": ChatTarget.WATCH,
+        "hunt": ChatTarget.HUNT,
+        "harden": ChatTarget.HARDEN,
+        "contain": ChatTarget.CONTAIN,
+        "all": ChatTarget.ALL,
+    }
+    target = targets.get(args.target)
+    if target is None:
+        print(
+            f"❌ Objetivo no reconocido: {args.target}. "
+            "Usa watch, hunt, harden, contain o all."
+        )
+        return 1
+    # Backend (misma validación que el resto de comandos).
+    if args.model not in ("ollama", "openai"):
+        print("❌ Modelo no reconocido. Usa 'ollama' o 'openai'")
+        return 1
+    print(
+        f"🧠 Chat con Mamori · objetivo: {chat_target_name(target)} "
+        "· escribe «salir» para terminar"
+    )
+    llm = _build_llm(args)
+    session = new_session(target)
+    while True:
+        try:
+            raw = input("🧑 tú: ")
+        except EOFError:
+            break  # Ctrl-D: la sesión cierra limpiamente.
+        limpio = raw.strip()
+        if not limpio or limpio in ("salir", "quit", "exit"):
+            break
+        # Un turno: el éxito añade al historial; un fallo del backend es
+        # un mensaje tipado y la sesión continúa.
+        try:
+            reply = chat_turn(session, limpio, llm=llm)
+        except NetworkError:
+            print("❌ El backend LLM no respondió; la sesión continúa.")
+            continue
+        print(f"🤖 {reply}")
+    print("👋 Sesión de chat cerrada.")
+    return 0
+
+
 def cmd_audit_verify(args: argparse.Namespace) -> int:
     """v1.0: verifica integridad y autenticidad de toda la cadena (las
     entradas antiguas y las nuevas verifican igual: nada se reescribe) y
@@ -792,6 +853,18 @@ def main():
     )
     contain_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
 
+    # subcomando: chat (superficie CLI del human-in-the-loop: REPL con los agentes)
+    chat_parser = subparsers.add_parser(
+        "chat", help="Conversar con los agentes — human-in-the-loop (v1.0)"
+    )
+    chat_parser.add_argument(
+        "--target", default="all",
+        help="Objetivo del chat: watch | hunt | harden | contain | all",
+    )
+    chat_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    chat_parser.add_argument("--ollama-model", default="mistral")
+    chat_parser.add_argument("--openai-model", default="gpt-4o")
+
     # subcomando: audit verify (v1.0 — integridad de la cadena firmada)
     audit_parser = subparsers.add_parser(
         "audit", help="Utilidades del log de auditoría (v1.0)"
@@ -822,6 +895,8 @@ def main():
         sys.exit(cmd_harden(args))
     elif args.command == "contain":
         sys.exit(cmd_contain(args))
+    elif args.command == "chat":
+        sys.exit(cmd_chat(args))
     elif args.command == "audit":
         if getattr(args, "audit_command", None) == "verify":
             sys.exit(cmd_audit_verify(args))
