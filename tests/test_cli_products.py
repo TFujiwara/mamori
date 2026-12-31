@@ -644,6 +644,55 @@ def test_cmd_prevent_con_scope_no_disponible_sale_1(
 
 
 # ---------------------------------------------------------------------------
+# register-probe (alta de sondas: propuesta al gate vía registro de
+# inventario — la ejecución es un paso humano aparte)
+# ---------------------------------------------------------------------------
+
+
+def test_cmd_register_probe_propone_el_alta_de_una_sonda_al_gate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+    monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+    r = cli.cmd_register_probe(
+        _args(database=db, case_id="case-p", name="sonda-admin-01", ip="10.0.0.99")
+    )
+    out = capsys.readouterr().out
+    assert r == 0
+    assert "Sonda propuesta" in out
+    assert "register_probe" in out
+    # La ejecución es un paso humano aparte: nada se ejecuta aquí.
+    assert "aprobación humana" in out
+    assert "POST /agents" in out
+    # Una propuesta pendiente en el grafo (tipo acción).
+    actions = CaseGraph(db).query_nodes(node_type=NODE_TYPE_ACTION)
+    assert len(actions) == 1
+    # El log firmado registró la propuesta (agente prevent/esquema 2).
+    # El log se deriva del grafo: <database>.audit.db.
+    audit = AuditLog(str(tmp_path / "nodes.db.audit.db"))
+    entries = audit.entries()
+    assert any(e.action == "propose_action" for e in entries)
+
+
+def test_cmd_register_probe_con_caso_inexistente_sale_1(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+    monkeypatch.delenv("MAMORI_AUDIT_KEY", raising=False)
+    r = cli.cmd_register_probe(
+        _args(database=db, case_id="fantasma", name="sonda-admin-01", ip=None)
+    )
+    assert r == 1
+    assert "El caso no existe" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
 # audit verify
 # ---------------------------------------------------------------------------
 

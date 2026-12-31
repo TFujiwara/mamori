@@ -786,6 +786,61 @@ def cmd_prevent(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# register-probe (alta de sondas: propuesta al gate vía registro de
+# inventario — la ejecución es un paso humano aparte)
+# ---------------------------------------------------------------------------
+
+
+def cmd_register_probe(args: argparse.Namespace) -> int:
+    """Alta de sondas: propone el alta de una sonda (`register_probe`) al
+    gate vía el registro de inventario (segundo registro explícito — la
+    contención sigue cerrada en ocho tipos). La propuesta queda pendiente de
+    aprobación humana; la ejecución es un paso humano aparte: el manager
+    devuelve una clave que nunca se registra.
+
+    Denegar por defecto: caso inexistente es error; el tipo va cableado al
+    registro (nunca texto libre del operador)."""
+    from mamori.core.approval import ApprovalError, ApprovalGate
+    from mamori.core.audit import AuditLog
+    from mamori.core.policy import PolicyEngine
+
+    graph = CaseGraph(args.database)
+    # Producto Prevention: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(
+        _derived_audit(args.database), agent="prevent", profile="prevention"
+    )
+    # El caso debe existir (la propuesta se cuelga de él).
+    if graph.get_case(args.case_id) is None:
+        print(f"❌ El caso no existe: {args.case_id}")
+        return 1
+    gate = ApprovalGate(graph=graph, audit=audit, policy=PolicyEngine())
+    # params: exactamente lo que la escritura consume (name + ip).
+    params = {"name": args.name, "ip": args.ip}
+    try:
+        node = gate.propose(
+            args.case_id,
+            "register_probe",
+            "probe",
+            args.name,
+            params=params,
+            agent="prevention",
+        )
+    except ApprovalError as e:
+        print(f"⛔ {e}")
+        return 1
+    except PermissionError as e:
+        print(f"⛔ {e}")
+        return 1
+    print(f"📡 Sonda propuesta: {node['id']} · register_probe sobre probe/{args.name}")
+    print("⏳ Espera tu aprobación humana (bandeja de Aprobaciones).")
+    print(
+        "La ejecución es un paso humano aparte: alta la sonda en el manager "
+        "Wazuh (POST /agents); la clave devuelta nunca se registra."
+    )
+    return 0
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     """REPL de chat (superficie CLI del human-in-the-loop): conversación
     multi-turno con un producto o con el orquestador sobre el núcleo
@@ -1057,6 +1112,25 @@ def main():
     prevent_parser.add_argument("--ollama-model", default="mistral")
     prevent_parser.add_argument("--openai-model", default="gpt-4o")
 
+    # subcomando: register-probe (alta de sondas: propuesta al gate vía
+    # registro de inventario — la ejecución es un paso humano aparte)
+    probe_parser = subparsers.add_parser(
+        "register-probe",
+        help="Proponer el alta de una sonda en el inventario Wazuh (registro de inventario)",
+    )
+    probe_parser.add_argument(
+        "--case", dest="case_id", required=True,
+        help="Caso al que se cuelga la propuesta (debe existir)",
+    )
+    probe_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    probe_parser.add_argument(
+        "--name", required=True, help="Nombre de la sonda (agente Wazuh)"
+    )
+    probe_parser.add_argument(
+        "--ip", default=None,
+        help="IP propuesta (sin ella, Wazuh usa su default 'any')",
+    )
+
     # subcomando: chat (superficie CLI del human-in-the-loop: REPL con los agentes)
     chat_parser = subparsers.add_parser(
         "chat", help="Conversar con los agentes — human-in-the-loop (v1.0)"
@@ -1101,6 +1175,8 @@ def main():
         sys.exit(cmd_contain(args))
     elif args.command == "prevent":
         sys.exit(cmd_prevent(args))
+    elif args.command == "register-probe":
+        sys.exit(cmd_register_probe(args))
     elif args.command == "chat":
         sys.exit(cmd_chat(args))
     elif args.command == "audit":

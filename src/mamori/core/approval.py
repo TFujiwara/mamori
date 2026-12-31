@@ -25,7 +25,7 @@ import json
 import time
 from typing import Any
 
-from mamori.core.action import get_action_spec, is_reversible
+from mamori.core.action import get_gate_spec, is_registration_reversible, is_reversible
 from mamori.core.audit import AuditLog
 from mamori.core.case_graph import NODE_TYPE_ACTION, CaseGraph
 from mamori.core.policy import PermissionLevel, PolicyEngine
@@ -109,16 +109,22 @@ class ApprovalGate:
         reversible y coincidir con su tipo de objetivo. Proponer es actividad de
         nivel 1 (PROPOSE).
         """
-        spec = get_action_spec(action_type)
-        if spec is None:
+        # Spec unificada: contención o registro de inventario Wazuh (las
+        # tablas siguen siendo independientes; la puerta lee sin mezclar).
+        # Fuera de ambas tablas: denegar por defecto.
+        gate_spec = get_gate_spec(action_type)
+        if gate_spec is None:
             raise ApprovalError(
                 f"tipo de acción no registrado (denegar por defecto): {action_type!r}"
             )
-        if not is_reversible(action_type):
+        if not is_reversible(action_type) and not is_registration_reversible(
+            action_type
+        ):
             raise ApprovalError(f"la acción {action_type!r} no tiene inversa definida")
-        if target_type != spec.target_type:
+        if target_type != gate_spec.target_type:
             raise ApprovalError(
-                f"{action_type} actúa sobre {spec.target_type}, no sobre {target_type!r}"
+                f"{action_type} actúa sobre {gate_spec.target_type}, "
+                f"no sobre {target_type!r}"
             )
         if not self.policy.check_level(PermissionLevel.PROPOSE):
             raise PermissionError("nivel insuficiente para proponer acciones")
@@ -130,7 +136,7 @@ class ApprovalGate:
             "target_id": target_id,
             "level": int(PermissionLevel.ACT_APPROVED),
             "reversible": True,
-            "inverse_type": spec.inverse_type,
+            "inverse_type": gate_spec.inverse_type,
             "params": params or {},
             "evidence_node_ids": evidence_node_ids or [],
             "status": "proposed",
@@ -259,8 +265,12 @@ class ApprovalGate:
 
         data = self._proposal_data(proposal_id)
         action_type = data["action_type"]
-        spec = get_action_spec(action_type)
-        if spec is None or not is_reversible(action_type):
+        # Spec unificada: contención o registro de inventario Wazuh (misma
+        # disciplina de simetría mutua en ambas tablas).
+        gate_spec = get_gate_spec(action_type)
+        if gate_spec is None or not (
+            is_reversible(action_type) or is_registration_reversible(action_type)
+        ):
             raise ApprovalError(f"la acción {action_type!r} no es reversible")
 
         adapter = self.adapters.get(action_type)
@@ -273,12 +283,12 @@ class ApprovalGate:
             action="revert_action",
             target=proposal_id,
             detail=json.dumps(
-                {"action_type": action_type, "inverse_type": spec.inverse_type,
+                {"action_type": action_type, "inverse_type": gate_spec.inverse_type,
                  "target": data["target_id"], "result": result},
                 sort_keys=True, default=str,
             ),
             decision="reverted",
             approver=approver,
         )
-        return {"id": proposal_id, "status": "reverted", "inverse_type": spec.inverse_type,
+        return {"id": proposal_id, "status": "reverted", "inverse_type": gate_spec.inverse_type,
                 "result": result}

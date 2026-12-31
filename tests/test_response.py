@@ -11,7 +11,15 @@ import pytest
 
 from mamori.adapters.action import build_dry_run_registry
 from mamori.agents.responder import ResponderAgent
-from mamori.core.action import ACTION_REGISTRY, is_reversible
+from mamori.core.action import (
+    ACTION_REGISTRY,
+    all_registration_specs,
+    get_gate_spec,
+    get_registration_spec,
+    is_known_registration,
+    is_registration_reversible,
+    is_reversible,
+)
 from mamori.core.approval import ApprovalError, ApprovalGate
 from mamori.core.audit import AuditLog
 from mamori.core.case_graph import NODE_TYPE_ACTION, CaseGraph
@@ -44,6 +52,27 @@ def _propose(gate, action_type="isolate_host", target_id="host-01", target_type=
         target_id=target_id,
         params={"reason": "test"},
     )
+
+
+class _StubActionAdapter:
+    """Stub de adaptador de acción (espejo de ActionAdapter.Stub de Blood):
+    conoce los tipos del registro de inventario y responde sin efectos."""
+
+    def __init__(self, action_type: str):
+        self.action_type = action_type
+        self.calls: list[str] = []
+
+    @property
+    def reversible(self) -> bool:
+        return True
+
+    def execute(self, target, params=None):
+        self.calls.append("execute")
+        return {"stub": "ok"}
+
+    def reverse(self, target, params=None):
+        self.calls.append("reverse")
+        return {"stub": "ok"}
 
 
 # ── Registro de acciones ───────────────────────────────────────────────────────
@@ -80,6 +109,41 @@ class TestRegistry:
         # sin params adicional que exigir.
         assert not ACTION_REGISTRY["isolate_host"].params_hint
         assert not ACTION_REGISTRY["yara_scan"].params_hint
+
+    # -- Registro de inventario (segundo registro explícito) ----------------
+
+    def test_inventory_registry_denies_by_default(self):
+        assert is_known_registration("register_probe")
+        assert is_known_registration("unregister_probe")
+        # Fuera del registro de inventario: ni contención ni inventado.
+        assert not is_known_registration("isolate_host")
+        assert not is_known_registration("delete_everything")
+        assert not is_known_registration("")
+        assert get_registration_spec("delete_everything") is None
+
+    def test_mutual_symmetry_in_the_inventory_registry(self):
+        # registrar ↔ desregistrar: la inversa existe y apunta de vuelta.
+        assert is_registration_reversible("register_probe")
+        assert is_registration_reversible("unregister_probe")
+        # La contención no es reversible por el registro de inventario.
+        assert not is_registration_reversible("isolate_host")
+        assert not is_registration_reversible("delete_everything")
+        assert len(all_registration_specs()) == 2
+
+    def test_get_gate_spec_unifies_both_tables_without_mixing_them(self):
+        # Contención: resuelve desde el registro de contención.
+        spec = get_gate_spec("isolate_host")
+        assert spec is not None
+        assert spec.inverse_type == "unisolate_host"
+        assert spec.target_type == "host"
+        # Inventario: resuelve desde el registro de inventario.
+        registration = get_gate_spec("register_probe")
+        assert registration is not None
+        assert registration.inverse_type == "unregister_probe"
+        assert registration.target_type == "probe"
+        # Fuera de ambas tablas: None (denegar por defecto).
+        assert get_gate_spec("delete_everything") is None
+        assert get_gate_spec("") is None
 
 
 # ── Ciclo de vida ──────────────────────────────────────────────────────────────
@@ -139,6 +203,64 @@ class TestLifecycle:
         assert gate.get_status(proposal["id"]) == "denied"
         with pytest.raises(ApprovalError):
             gate.execute(proposal["id"])
+
+
+# ── Registro de inventario en la puerta (sondas Wazuh) ────────────────────────
+
+
+class TestInventoryRegistration:
+    def test_inventory_registration_passes_through_the_gate(self):
+        # El registro de inventario pasa por la puerta (ciclo completo):
+        # proponer → aprobar → ejecutar → revertir vía la acción inversa.
+        _, audit, policy, gate = _stack(level=PermissionLevel.ACT_APPROVED)
+        policy.add_scope(ScopeRule(resource_type="probe", resource_id="sonda-01"))
+        gate.adapters["register_probe"] = _StubActionAdapter("register_probe")
+        gate.adapters["unregister_probe"] = _StubActionAdapter("unregister_probe")
+        # Proponer una sonda (registro de inventario, nivel 1): params con
+        # lo que la escritura consume (name + ip).
+        proposal = gate.propose(
+            case_id="case-r",
+            action_type="register_probe",
+            target_type="probe",
+            target_id="sonda-01",
+            params={"name": "sonda-01", "ip": "10.0.0.99"},
+            agent="prevention",
+        )
+        assert proposal["status"] == "proposed"
+        assert gate.get_status(proposal["id"]) == "proposed"
+        # Aprobar (humano identificado) y ejecutar (nivel 2, vía stub).
+        decision = gate.approve(proposal["id"], approver="ana")
+        assert decision["status"] == "approved"
+        result = gate.execute(proposal["id"])
+        assert result["status"] == "executed"
+        # Revertir mediante la acción inversa del registro de inventario.
+        reverted = gate.revert(proposal["id"], approver="ana")
+        assert reverted["status"] == "reverted"
+        assert reverted["inverse_type"] == "unregister_probe"
+        # El log firmado registró todo y la cadena verifica.
+        assert audit.verify_chain() is True
+
+    def test_register_probe_with_mismatched_target_is_denied(self):
+        _, _, _, gate = _stack()
+        # register_probe actúa sobre probes, no sobre hosts: el tipo existe
+        # pero el objetivo no cuadra (denegar por defecto).
+        with pytest.raises(ApprovalError, match="actúa sobre probe"):
+            gate.propose(
+                case_id="case-r",
+                action_type="register_probe",
+                target_type="host",
+                target_id="host-01",
+            )
+
+    def test_containment_does_not_pass_through_the_inventory_registry(self):
+        _, _, _, gate = _stack(level=PermissionLevel.ACT_APPROVED)
+        # isolate_host sigue siendo contención: la puerta lo resuelve desde
+        # el registro de contención (ocho tipos), no desde el de inventario.
+        proposal = _propose(gate)
+        assert proposal["status"] == "proposed"
+        gate.approve(proposal["id"], "ana")
+        result = gate.execute(proposal["id"])
+        assert result["status"] == "executed"
 
 
 # ── Guards de aprobación humana ────────────────────────────────────────────────

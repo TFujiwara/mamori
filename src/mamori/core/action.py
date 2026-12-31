@@ -100,3 +100,114 @@ def is_reversible(action_type: str) -> bool:
         and spec.inverse_type in ACTION_REGISTRY
         and ACTION_REGISTRY[spec.inverse_type].inverse_type == action_type
     )
+
+
+# ---------------------------------------------------------------------------
+# Registro de inventario: alta/baja de sondas (escrituras Wazuh de nivel 2)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RegistrationSpec:
+    """Spec de una escritura de inventario Wazuh. Registro SEPARADO del de
+    contención (que sigue cerrado en ocho tipos): toda escritura fuera de
+    ambas tablas se deniega. Misma disciplina: simetría mutua (la inversa
+    debe existir y apuntar de vuelta)."""
+
+    action_type: str
+    inverse_type: str
+    target_type: str  # probe (único tipo de objetivo de este registro)
+    description: str = ""
+
+
+def get_registration_spec(action_type: str) -> RegistrationSpec | None:
+    """Devuelve la spec de `action_type`, o None si no existe (denegar por
+    defecto: el registro explícito es la única fuente de verdad)."""
+    if action_type == "register_probe":
+        return RegistrationSpec(
+            action_type="register_probe",
+            inverse_type="unregister_probe",
+            target_type="probe",
+            description=(
+                "Registrar una sonda/decoy en el inventario del manager Wazuh "
+                "(POST /agents; la clave devuelta por el manager nunca se registra)"
+            ),
+        )
+    if action_type == "unregister_probe":
+        return RegistrationSpec(
+            action_type="unregister_probe",
+            inverse_type="register_probe",
+            target_type="probe",
+            description=(
+                "Retirar una sonda del inventario del manager Wazuh "
+                "(DELETE /agents, resuelto por nombre)"
+            ),
+        )
+    return None
+
+
+def is_known_registration(action_type: str) -> bool:
+    """¿Existe `action_type` en el registro de inventario?"""
+    return get_registration_spec(action_type) is not None
+
+
+def is_registration_reversible(action_type: str) -> bool:
+    """Simetría mutua en el registro de inventario (misma disciplina que la
+    contención: la inversa existe y apunta de vuelta)."""
+    spec = get_registration_spec(action_type)
+    if spec is None:
+        return False
+    inverse = get_registration_spec(spec.inverse_type)
+    if inverse is None:
+        return False
+    return inverse.inverse_type == action_type
+
+
+def all_registration_specs() -> list[RegistrationSpec]:
+    """El registro de inventario completo, en orden de declaración."""
+    specs: list[RegistrationSpec] = []
+    for action_type in ("register_probe", "unregister_probe"):
+        spec = get_registration_spec(action_type)
+        if spec is not None:
+            specs.append(spec)
+    return specs
+
+
+# ---------------------------------------------------------------------------
+# Lectura unificada para la puerta (propose/revert)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GateSpec:
+    """Lectura unificada de la puerta: la spec de un `action_type` desde
+    cualquiera de los registros explícitos (contención, inventario). Las
+    tablas siguen siendo independientes; esto solo unifica la lectura para
+    la puerta sin mezclarlas."""
+
+    action_type: str
+    inverse_type: str
+    target_type: str
+    description: str
+
+
+def get_gate_spec(action_type: str) -> GateSpec | None:
+    """Busca `action_type` en el registro de contención y, si no está, en el
+    de inventario. Fuera de ambas tablas: None (denegar por defecto)."""
+    spec = get_action_spec(action_type)
+    if spec is not None:
+        return GateSpec(
+            action_type=spec.action_type,
+            inverse_type=spec.inverse_type,
+            target_type=spec.target_type,
+            description=spec.description,
+        )
+    registration = get_registration_spec(action_type)
+    if registration is not None:
+        return GateSpec(
+            action_type=registration.action_type,
+            inverse_type=registration.inverse_type,
+            target_type=registration.target_type,
+            description=registration.description,
+        )
+    return None
