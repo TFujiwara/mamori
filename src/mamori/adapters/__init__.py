@@ -10,7 +10,16 @@ viven en ``adapters.action`` y solo se ejecutan vía ``ApprovalGate``.
 
 from mamori.adapters.action import ActionAdapter, DryRunActionAdapter, build_dry_run_registry
 from mamori.adapters.cliente import BaseAdapter
-from mamori.adapters.opensearch import OpenSearchAdapter
+from mamori.adapters.opensearch import (
+    OpenSearchBadResponseError,
+    OpenSearchConfig,
+    OpenSearchError,
+    OpenSearchHttpError,
+    OpenSearchRequestError,
+    OpenSearchResponseError,
+    OpenSearchTransportError,
+    OpenSearchWriteDeniedError,
+)
 from mamori.adapters.sigma import SigmaAdapter
 from mamori.adapters.velociraptor import (
     VelociraptorAdapter,
@@ -53,7 +62,14 @@ __all__ = [
     "FixedYaraEngine",
     "LegitFile",
     "LiveYaraEngine",
-    "OpenSearchAdapter",
+    "OpenSearchBadResponseError",
+    "OpenSearchConfig",
+    "OpenSearchError",
+    "OpenSearchHttpError",
+    "OpenSearchRequestError",
+    "OpenSearchResponseError",
+    "OpenSearchTransportError",
+    "OpenSearchWriteDeniedError",
     "ScanLimits",
     "SigmaAdapter",
     "VelociraptorAdapter",

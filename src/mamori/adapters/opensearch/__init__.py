@@ -1,5 +1,32 @@
-"""Adaptador de OpenSearch para consulta de índices de logs (nivel 0)."""
+"""Adaptador de OpenSearch — consultas tipadas a índices de logs (nivel 0:
+solo lectura; la escritura al índice no existe)."""
 
-from mamori.adapters.opensearch.client import OpenSearchAdapter
+from mamori.adapters.opensearch.client import (
+    OpenSearchBadResponseError,
+    OpenSearchConfig,
+    OpenSearchError,
+    OpenSearchHttpError,
+    OpenSearchRequestError,
+    OpenSearchResponseError,
+    OpenSearchTransportError,
+    OpenSearchWriteDeniedError,
+    auth_header,
+    normalize_base,
+    read,
+    search,
+)
 
-__all__ = ["OpenSearchAdapter"]
+__all__ = [
+    "OpenSearchBadResponseError",
+    "OpenSearchConfig",
+    "OpenSearchError",
+    "OpenSearchHttpError",
+    "OpenSearchRequestError",
+    "OpenSearchResponseError",
+    "OpenSearchTransportError",
+    "OpenSearchWriteDeniedError",
+    "auth_header",
+    "normalize_base",
+    "read",
+    "search",
+]
