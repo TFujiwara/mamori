@@ -510,6 +510,140 @@ def test_contain_registra_la_alerta_en_el_siem_si_hay_indexer(
 
 
 # ---------------------------------------------------------------------------
+# prevent (producto Prevention: análisis de scope + contramedidas al gate)
+# ---------------------------------------------------------------------------
+
+# Informe del modelo para los tests de cmd_prevent (las cinco secciones).
+PREVENT_REPORT = """```json
+{"findings": [{"asset": "prod-web", "vulnerability": "openssl desactualizado", "severity": "high", "evidence": "agente 001 reporta os.version 22.04"}],
+ "escalation_paths": [{"technique": "T1068", "from_point": "usuario root en prod-web", "to_point": "control del host", "severity": "critical", "evidence": "usuario=root sin MFA"}],
+ "countermeasures": [{"title": "Bloquear IP de ataque", "action_type": "block_indicator", "target_id": "10.0.0.66", "params": {"reason": "indicador activo"}, "reasoning": "la IP ataca prod-web"}],
+ "honeypots": [{"name": "share-canario", "kind": "share", "placement": "segmento admin", "lure": "credenciales de admin falsas", "telemetry_out": "accesos al share al SIEM", "detection": "cualquier acceso autenticado es interaccion"}],
+ "probes": [{"name": "sonda-admin-01", "target": "prod-web", "agent_name": "sonda-admin-01", "ip": null, "mac": null, "group": "sondas", "provides": "trafico del segmento admin"}]}
+```"""
+
+
+def _scripted_snapshot():
+    """Snapshot fijo del scope (endpoint con identidad completa + un evento
+    de software): los hechos que ve el modelo en los tests (espejo de
+    ScopeSource.Scripted de Blood)."""
+    from mamori.agents.prevention import ScopeEndpoint, ScopeSnapshot
+    from mamori.telemetry import PackageEvent
+
+    return ScopeSnapshot(
+        endpoints=[
+            ScopeEndpoint(
+                agent_id="001",
+                name="prod-web",
+                status="active",
+                user="root",
+                ip="10.0.0.5",
+                mac="aa:bb:cc:dd:ee:ff",
+                os_name="Ubuntu",
+                os_version="22.04",
+                packages=[
+                    PackageEvent(
+                        agent_id="001",
+                        action="install",
+                        name="nginx",
+                        version="1.24",
+                        timestamp="2026-01-02T00:00:00Z",
+                    )
+                ],
+            )
+        ]
+    )
+
+
+def _prevent_args(db: str, case_id: str) -> argparse.Namespace:
+    return _args(
+        database=db,
+        case_id=case_id,
+        model="ollama",
+        ollama_model="llama3",
+        openai_model="gpt-4o-mini",
+    )
+
+
+def test_cmd_prevent_analiza_el_scope_y_propone_contramedidas_al_gate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+    monkeypatch.setattr(cli, "_fetch_scope_snapshot", lambda: _scripted_snapshot())
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(PREVENT_REPORT))
+    r = cli.cmd_prevent(_prevent_args(db, "case-p"))
+    out = capsys.readouterr().out
+    assert r == 0
+    assert "Análisis de scope" in out
+    # Hallazgos y rutas de escalada (el análisis cita la evidencia).
+    assert "openssl desactualizado" in out
+    assert "T1068" in out
+    # Contramedida registrada → propuesta pendiente en el grafo.
+    assert "block_indicator" in out
+    assert "pendientes de aprobación humana" in out
+    # Diseños (honeypot + sonda) como artefactos de decisión humana.
+    assert "share-canario" in out
+    assert "sonda-admin-01" in out
+    assert "Nada se ejecutó" in out
+    actions = CaseGraph(db).query_nodes(node_type=NODE_TYPE_ACTION)
+    assert len(actions) == 1
+
+
+def test_cmd_prevent_con_caso_inexistente_sale_1(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+    monkeypatch.setattr(cli, "_fetch_scope_snapshot", lambda: _scripted_snapshot())
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(PREVENT_REPORT))
+    r = cli.cmd_prevent(_prevent_args(db, "fantasma"))
+    assert r == 1
+    assert "El caso no existe" in capsys.readouterr().out
+
+
+def test_cmd_prevent_con_informe_ilegible_sale_1(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+    monkeypatch.setattr(cli, "_fetch_scope_snapshot", lambda: _scripted_snapshot())
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM("basura sin json"))
+    r = cli.cmd_prevent(_prevent_args(db, "case-p"))
+    assert r == 1
+    # Denegar por defecto: nunca un análisis parcial que parezca completo.
+    assert "informe legible" in capsys.readouterr().out
+
+
+def test_cmd_prevent_con_scope_no_disponible_sale_1(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    from mamori import cli
+    from mamori.agents.prevention import ScopeError
+
+    db = str(tmp_path / "nodes.db")
+    CaseGraph(db).create_case("case-p", "Objetivo de prueba", [])
+
+    def _scope_roto():
+        raise ScopeError("scope no configurado: faltan MAMORI_WAZUH_HOST")
+
+    monkeypatch.setattr(cli, "_fetch_scope_snapshot", _scope_roto)
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _StubLLM(PREVENT_REPORT))
+    r = cli.cmd_prevent(_prevent_args(db, "case-p"))
+    assert r == 1
+    # Scope tipado traducido a mensaje (el llamante no ve el transporte).
+    out = capsys.readouterr().out
+    assert "Scope no disponible" in out
+    assert "MAMORI_WAZUH_HOST" in out
+
+
+# ---------------------------------------------------------------------------
 # audit verify
 # ---------------------------------------------------------------------------
 

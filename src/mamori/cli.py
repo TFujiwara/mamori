@@ -659,6 +659,133 @@ def cmd_contain(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# prevent (producto Prevention: análisis de scope + contramedidas al gate)
+# ---------------------------------------------------------------------------
+
+
+def cmd_prevent(args: argparse.Namespace) -> int:
+    """Prevent: analiza el scope (vulnerabilidades, rutas de escalada),
+    propone contramedidas al gate (nivel 1: propone, no ejecuta) y devuelve
+    diseños de honeypots y sondas. Nunca despliega nada: los honeypots y
+    las sondas son artefactos para decisión humana; la ejecución de
+    cualquier contramedida es un paso humano aparte (contain, con su
+    aprobación).
+
+    Denegar por defecto: caso inexistente es error; un scope no disponible
+    es un mensaje tipado (``ScopeError`` se traduce aquí); un informe
+    ilegible del modelo es error — nunca un análisis parcial que parezca
+    completo."""
+    from mamori.agents.prevention import (
+        PreventionAgent,
+        ScopeError,
+        render_scope_facts,
+    )
+    from mamori.core.approval import ApprovalGate
+    from mamori.core.audit import AuditLog
+    from mamori.core.policy import PolicyEngine
+    from mamori.llm.errors import NetworkError
+
+    graph = CaseGraph(args.database)
+    # Producto Prevention: el log se compone con agente+perfil (esquema 2).
+    audit = AuditLog(
+        _derived_audit(args.database), agent="prevent", profile="prevention"
+    )
+    # El caso debe existir (el caso recibe las propuestas).
+    if graph.get_case(args.case_id) is None:
+        print(f"❌ El caso no existe: {args.case_id}")
+        return 1
+    # Hechos del scope vivo (manager Wazuh + telemetría del indexer).
+    try:
+        snapshot = _fetch_scope_snapshot()
+    except ScopeError as e:
+        print(f"❌ Scope no disponible: {e.detail}")
+        return 1
+    facts = render_scope_facts(snapshot)
+    llm = _build_llm(args)
+    if llm is None:
+        return 1
+    # Puerta con política default: prevención PROPONE (nivel 1); ejecutar es
+    # paso humano aparte (contain, con aprobación y alcance explícito).
+    gate = ApprovalGate(graph=graph, audit=audit, policy=PolicyEngine())
+    agent = PreventionAgent(llm, gate, case_id=args.case_id)
+    try:
+        outcome = agent.propose_prevention(facts)
+    except NetworkError:
+        print("❌ El backend LLM no respondió.")
+        return 1
+    except PermissionError as e:
+        print(f"⛔ {e}")
+        return 1
+    # Informe ilegible del modelo: error tipado, nunca un análisis parcial.
+    if outcome is None:
+        print("❌ El modelo no devolvió un informe legible.")
+        return 1
+    report = outcome.report
+    print(f"🛡️ Análisis de scope (Prevention) · caso: {args.case_id}")
+    # --- vulnerabilidades y rutas de escalada (análisis, no acciones)
+    if not report.findings:
+        print("- Vulnerabilidades: ninguna reportada.")
+    else:
+        print(f"- Vulnerabilidades: {len(report.findings)}")
+        for f in report.findings:
+            print(f"  - [{f.severity}] {f.asset}: {f.vulnerability}")
+            print(f"    evidencia: {f.evidence}")
+    if not report.escalation_paths:
+        print("- Rutas de escalada: ninguna reportada.")
+    else:
+        print(f"- Rutas de escalada de privilegios: {len(report.escalation_paths)}")
+        for esc in report.escalation_paths:
+            print(
+                f"  - {esc.technique}: {esc.from_point} → {esc.to_point} "
+                f"({esc.severity})"
+            )
+    # --- contramedidas: propuestas pendientes + descartes con motivo
+    print(
+        f"- Contramedidas: {len(outcome.proposals)} pendientes de aprobación "
+        f"humana, {len(outcome.rejected)} descartadas."
+    )
+    for p in outcome.proposals:
+        print(
+            f"  ⏳ {p['id']}: {p.get('action_type', '')} sobre "
+            f"{p.get('target_type', '')}/{p.get('target_id', '')} — "
+            "espera tu aprobación (bandeja de Aprobaciones)."
+        )
+    for r in outcome.rejected:
+        print(f"  ⚠️ {r}")
+    # --- honeypots y sondas: diseños para decisión humana (nunca desplegados)
+    if not report.honeypots:
+        print("- Honeypots: ningún diseño propuesto.")
+    else:
+        print(
+            "- Diseños de honeypot/decoy (el agente nunca los despliega): "
+            f"{len(report.honeypots)}"
+        )
+        for h in report.honeypots:
+            print(f"  🍯 {h.name} ({h.kind}) en {h.placement}")
+            print(
+                f"    señuelo: {h.lure} · telemetría: {h.telemetry_out} · "
+                f"detección: {h.detection}"
+            )
+    if not report.probes:
+        print("- Sondas: ningún plan propuesto.")
+    else:
+        print(
+            "- Planes de sonda (ficha de alta Wazuh preparada; el alta real "
+            f"es otra puerta): {len(report.probes)}"
+        )
+        for s in report.probes:
+            print(
+                f"  📡 {s.name} vigila {s.target} (agente {s.agent_name}) · "
+                f"aporta: {s.provides}"
+            )
+    print(
+        "Nada se ejecutó: las contramedidas esperan tu aprobación; los "
+        "honeypots y las sondas son diseños para tu decisión."
+    )
+    return 0
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     """REPL de chat (superficie CLI del human-in-the-loop): conversación
     multi-turno con un producto o con el orquestador sobre el núcleo
@@ -780,6 +907,15 @@ def _fetch_wazuh_alert(alert_id: str, host: str, user: str, password: str) -> di
     except WazuhError as exc:
         raise AlertError("lectura de la alerta fallida") from exc
     return {"alert": alert}
+
+
+def _fetch_scope_snapshot():
+    """Snapshot del scope vivo (manager Wazuh + telemetría del indexer) —
+    costura de pruebas equivalente a la capa ``ScopeSource.Scripted`` de
+    Blood (los tests inyectan un snapshot fijo; producción lee las fuentes)."""
+    from mamori.agents.prevention import scope_snapshot, scope_source_config_from_env
+
+    return scope_snapshot(scope_source_config_from_env())
 
 
 def _build_llm(args: argparse.Namespace):
@@ -908,6 +1044,19 @@ def main():
     )
     contain_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
 
+    # subcomando: prevent (producto Prevention: análisis de scope + contramedidas al gate)
+    prevent_parser = subparsers.add_parser(
+        "prevent", help="Analizar el scope y proponer contramedidas — Prevention (v1.0)"
+    )
+    prevent_parser.add_argument(
+        "--case", dest="case_id", required=True,
+        help="Caso al que se cuelgan las propuestas (debe existir)",
+    )
+    prevent_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
+    prevent_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    prevent_parser.add_argument("--ollama-model", default="mistral")
+    prevent_parser.add_argument("--openai-model", default="gpt-4o")
+
     # subcomando: chat (superficie CLI del human-in-the-loop: REPL con los agentes)
     chat_parser = subparsers.add_parser(
         "chat", help="Conversar con los agentes — human-in-the-loop (v1.0)"
@@ -950,6 +1099,8 @@ def main():
         sys.exit(cmd_harden(args))
     elif args.command == "contain":
         sys.exit(cmd_contain(args))
+    elif args.command == "prevent":
+        sys.exit(cmd_prevent(args))
     elif args.command == "chat":
         sys.exit(cmd_chat(args))
     elif args.command == "audit":
