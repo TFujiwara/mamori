@@ -112,11 +112,12 @@ class TestInjection:
 
     def test_no_tool_execution_from_data(self):
         """Los datos hostiles no deben invocar herramientas de acción."""
-        from mamori.adapters.cliente import WazuhAdapter
+        from mamori.adapters.wazuh import WazuhWriteDeniedError, write
 
-        adapter = WazuhAdapter("localhost")
-        with pytest.raises(PermissionError, match="escritura"):
-            adapter.write(something="test")
+        # La escritura al SIEM está denegada por defecto en el adaptador de
+        # nivel 0 (fiel al PermissionError del write() original).
+        with pytest.raises(WazuhWriteDeniedError, match="escritura"):
+            write()
 
     def test_payload_with_encoded_instruction_still_read_only(self):
         """Inyección codificada se procesa como dato, no como instrucción."""

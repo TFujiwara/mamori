@@ -7,13 +7,17 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.error import URLError
 
 from mamori.core.case_graph import CaseGraph
 from mamori.core.orchestrator import Orchestrator
 from mamori.core.planner import Planner
 from mamori.core.policy import PolicyEngine
 from mamori.report.generator import ReportGenerator
+
+
+class AlertError(Exception):
+    """Fallos de la fuente de alertas (red o API Wazuh) — espejo de
+    ``AlertError.Unreachable`` de Blood: no se pudo contactar al manager."""
 
 
 def cmd_triage(args: argparse.Namespace) -> int:
@@ -41,7 +45,7 @@ def cmd_triage(args: argparse.Namespace) -> int:
     try:
         adapter_data = _fetch_wazuh_alert(args.alert_id, args.wazuh_host, args.wazuh_user, args.wazuh_password)
         print(f"🔍 Alerta obtenida: {args.alert_id}")
-    except (URLError, OSError) as e:
+    except AlertError as e:
         print(f"❌ Error conectando a Wazuh: {e}")
         return 1
 
@@ -131,7 +135,7 @@ def cmd_respond(args: argparse.Namespace) -> int:
         adapter_data = _fetch_wazuh_alert(
             args.alert_id, args.wazuh_host, args.wazuh_user, args.wazuh_password
         )
-    except (URLError, OSError) as e:
+    except AlertError as e:
         print(f"❌ Error conectando a Wazuh: {e}")
         return 1
 
@@ -349,7 +353,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
             alert_data[aid] = _fetch_wazuh_alert(
                 aid, args.wazuh_host, args.wazuh_user, args.wazuh_password
             )
-        except (URLError, OSError) as e:
+        except AlertError as e:
             print(f"❌ Error conectando a Wazuh: {e}")
             return 1
     print(f"🔍 {len(alert_data)} datos de telemetría obtenidos y agrupados en el caso")
@@ -634,10 +638,32 @@ def cmd_audit_verify(args: argparse.Namespace) -> int:
 
 
 def _fetch_wazuh_alert(alert_id: str, host: str, user: str, password: str) -> dict[str, Any]:
-    from mamori.adapters.cliente import WazuhAdapter
-    adapter = WazuhAdapter(host, user=user, password=password)
-    alert = adapter.get_alert(alert_id)
-    return {"alert": str(alert)}
+    """La alerta del caso desde Wazuh (costura de la capa ``AlertSource`` de
+    Blood). Capa de producción: Wazuh real (authenticate + get_alert vía
+    http). Convierte los fallos de red/API en ``AlertError`` (el original
+    capturaba URLError/OSError en el llamante)."""
+    from mamori.adapters.wazuh import (
+        WazuhConfig,
+        WazuhError,
+        WazuhTransportError,
+        authenticate,
+        get_alert,
+    )
+
+    cfg = WazuhConfig(host=host, user=user, password=password)
+    try:
+        token = authenticate(cfg)
+    except WazuhTransportError as exc:
+        raise AlertError("error de red contra Wazuh") from exc
+    except WazuhError as exc:
+        raise AlertError("autenticación Wazuh fallida") from exc
+    try:
+        alert = get_alert(cfg, token, alert_id)
+    except WazuhTransportError as exc:
+        raise AlertError("error de red contra Wazuh") from exc
+    except WazuhError as exc:
+        raise AlertError("lectura de la alerta fallida") from exc
+    return {"alert": alert}
 
 
 def _build_llm(args: argparse.Namespace):
