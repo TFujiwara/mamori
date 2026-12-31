@@ -62,6 +62,25 @@ class TestRegistry:
     def test_unknown_action_is_not_reversible(self):
         assert not is_reversible("borrar_todo")
 
+    def test_agent_actions_declare_params_contract(self):
+        # block/disable se ejecutan vía active-response sobre un agente Wazuh:
+        # el registro lleva el contrato de params (el prompt del proponente lo
+        # guía; el adaptador lo coerciona al ejecutar — mismo dato).
+        agent_actions = (
+            "block_indicator",
+            "unblock_indicator",
+            "disable_account",
+            "enable_account",
+        )
+        for action_type in agent_actions:
+            spec = ACTION_REGISTRY[action_type]
+            assert spec.params_hint, f"{action_type} debe llevar contrato"
+            assert "agent" in spec.params_hint
+        # isolate/yara: el objetivo ya es el agente (o los topes del escaneo);
+        # sin params adicional que exigir.
+        assert not ACTION_REGISTRY["isolate_host"].params_hint
+        assert not ACTION_REGISTRY["yara_scan"].params_hint
+
 
 # ── Ciclo de vida ──────────────────────────────────────────────────────────────
 
@@ -309,3 +328,14 @@ class TestResponderAgent:
     def test_garbage_reply_returns_none(self):
         agent, _ = self._agent("lo siento, no puedo ayudarte con eso")
         assert agent.propose_response("task-1", "hallazgos") is None
+
+    def test_registry_prompt_lleva_el_contrato_de_params(self):
+        agent, _ = self._agent("")
+        registry = agent._allowed_actions_prompt()
+        # block/disable exigen agente en params: el proponente lo ve antes de
+        # proponer (la guía y la coerción son el mismo dato del registro).
+        assert "block_indicator" in registry
+        assert 'params: {"agent"' in registry
+        assert "disable_account" in registry
+        # isolate_host sigue en el registro (sin contrato de params que inventar).
+        assert "- isolate_host" in registry

@@ -60,9 +60,12 @@ class ResponderAgent:
     def _allowed_actions_prompt(self) -> str:
         lines = []
         for spec in ACTION_REGISTRY.values():
+            # El contrato de params (cuando el transporte exige uno) viaja con
+            # la spec: el modelo ve qué debe llevar params antes de proponer.
+            hint = f" · {spec.params_hint}" if spec.params_hint else ""
             lines.append(
                 f"- {spec.action_type} (objetivo: {spec.target_type}; inversa: "
-                f"{spec.inverse_type}): {spec.description}"
+                f"{spec.inverse_type}): {spec.description}{hint}"
             )
         return "\n".join(lines)
 

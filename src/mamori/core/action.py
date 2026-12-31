@@ -20,6 +20,12 @@ class ActionSpec:
     target_type: str  # host, account, indicator, network
     description: str = ""
     reversible: bool = True
+    #: Contrato de params que exige el transporte para esta acción (vacío =
+    #: sin params adicionales). Lo alimenta el registro al prompt del
+    #: proponente (_allowed_actions_prompt): el modelo sabe qué debe llevar
+    #: params antes de proponer, y el adaptador lo exige al ejecutar — la
+    #: guía y la coerción son el mismo dato.
+    params_hint: str = ""
 
 
 # Registro explícito de acciones de respuesta. Denegar por defecto: solo lo que
@@ -36,18 +42,30 @@ ACTION_REGISTRY: dict[str, ActionSpec] = {
     "block_indicator": ActionSpec(
         "block_indicator", "unblock_indicator", "indicator",
         "Bloquear un indicador (IP, dominio o hash) en el firewall/perímetro",
+        # El bloqueo se ejecuta vía active-response sobre un agente Wazuh:
+        # sin agente en params no hay despachador posible.
+        params_hint='params: {"agent": "<id del agente Wazuh que ejecuta el '
+        'bloqueo, citado en la evidencia>"}',
     ),
     "unblock_indicator": ActionSpec(
         "unblock_indicator", "block_indicator", "indicator",
         "Retirar un bloqueo de indicador del perímetro",
+        params_hint='params: {"agent": "<id del agente Wazuh que ejecuta el '
+        'desbloqueo, citado en la evidencia>"}',
     ),
     "disable_account": ActionSpec(
         "disable_account", "enable_account", "account",
         "Deshabilitar una cuenta de usuario en el directorio de identidad",
+        # El disable-account de active-response corre sobre un agente: sin
+        # agente en params no hay despachador posible.
+        params_hint='params: {"agent": "<id del agente Wazuh que deshabilita '
+        'la cuenta, citado en la evidencia>"}',
     ),
     "enable_account": ActionSpec(
         "enable_account", "disable_account", "account",
         "Habilitar de nuevo una cuenta deshabilitada",
+        params_hint='params: {"agent": "<id del agente Wazuh que habilita la '
+        'cuenta, citado en la evidencia>"}',
     ),
     # Escanear con YARA en endpoints es nivel 2: toca el endpoint, así que
     # exige aprobación, alcance limitado (un host o un grupo del caso) y
