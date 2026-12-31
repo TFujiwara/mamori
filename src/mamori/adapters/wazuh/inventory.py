@@ -5,7 +5,8 @@ Capa de **acción** (nivel 2) del adaptador Wazuh: ``register_probe``
 /agents/{id}). Solo se ejecutan a través de la ``ApprovalGate`` tras
 aprobación humana y pasar el motor de políticas; fuera de la puerta no hay
 escritura (denegar por defecto — el puerto de lectura ``client`` sigue sin
-permiso de escritura).
+permiso de escritura). La capa unificada que las despacha junto a la
+contención vive en ``manager`` (``WazuhManagerAdapter``).
 
 La clave que el manager devuelve al crear un agente es un secreto: nunca se
 registra ni se devuelve — el resultado solo lleva ``id`` + ``outcome``.
@@ -27,7 +28,6 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from mamori.adapters.action.base import ActionAdapter
 from mamori.adapters.wazuh import client
 from mamori.adapters.wazuh.client import (
     WazuhBadResponseError,
@@ -36,7 +36,6 @@ from mamori.adapters.wazuh.client import (
     authenticate,
     read,
 )
-from mamori.core.action import get_registration_spec, is_registration_reversible
 
 
 @dataclass(frozen=True)
@@ -153,7 +152,7 @@ def _remove_agent(cfg: WazuhConfig, token: str, agent_id: str) -> str:
     return agent_id
 
 
-def _inventory_write(
+def inventory_write(
     cfg: WazuhConfig, action_type: str, params: dict[str, Any] | None
 ) -> dict[str, Any]:
     """Escritura de inventario despachada por tipo (register/unregister).
@@ -164,6 +163,9 @@ def _inventory_write(
     ``params`` es exactamente lo que la escritura consume: ``name`` (el
     nombre de la sonda, obligatorio) e ``ip`` (opcional; sin ella Wazuh usa
     su default "any"). Params ilegibles o sin name → ``WazuhBadResponseError``.
+
+    Costura interna del paquete: la llama el despachador unificado de
+    ``manager`` (la capa ``WazuhManagerAdapter`` enruta por registro).
     """
     if not cfg.host:
         raise WazuhWriteDeniedError(
@@ -189,51 +191,3 @@ def _inventory_write(
         _remove_agent(cfg, token, agent_id)
         result = ProbeResult(id=agent_id, outcome="removed")
     return {"id": result.id, "outcome": result.outcome}
-
-
-class WazuhInventoryAdapter(ActionAdapter):
-    """Capa de acción de inventario Wazuh (register_probe ↔ unregister_probe).
-
-    Las escrituras solo llegan aquí a través de la ``ApprovalGate`` (aprobación
-    humana + política). ``target`` llega como el nombre de la sonda: la
-    escritura consume ``params`` (name + ip).
-
-    Denegar por defecto: un tipo fuera del registro de inventario rehúsa la
-    construcción (``ValueError`` — espejo del NoAdapter de Blood: el
-    adaptador solo existe para tipos registrados; la contención no pasa por
-    esta capa).
-
-    La clave que el manager devuelve al crear un agente nunca sale del
-    módulo: el resultado solo lleva id + outcome.
-    """
-
-    def __init__(self, cfg: WazuhConfig, action_type: str):
-        spec = get_registration_spec(action_type)
-        if spec is None:
-            raise ValueError(f"tipo de acción no registrado: {action_type}")
-        self.cfg = cfg
-        self.action_type = action_type
-        self._inverse_type = spec.inverse_type
-
-    @property
-    def reversible(self) -> bool:
-        return is_registration_reversible(self.action_type)
-
-    def execute(self, target: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        return _inventory_write(self.cfg, self.action_type, params)
-
-    def reverse(self, target: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        # La inversa sale del registro de inventario (simetría mutua):
-        # registrar ↔ desregistrar.
-        return _inventory_write(self.cfg, self._inverse_type, params)
-
-
-def build_inventory_registry(cfg: WazuhConfig) -> dict[str, WazuhInventoryAdapter]:
-    """Mapa ``action_type -> adaptador`` para las escrituras de inventario
-    (register/unregister): lo que una superficie de ejecución inyecta en la
-    ``ApprovalGate`` (espejo de Blood: fuera de serve las sondas solo se
-    proponen, no se ejecutan)."""
-    return {
-        action_type: WazuhInventoryAdapter(cfg, action_type)
-        for action_type in ("register_probe", "unregister_probe")
-    }

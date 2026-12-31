@@ -1,11 +1,12 @@
-"""Tests de las escrituras de inventario Wazuh (capa ``WazuhInventoryAdapter``).
+"""Tests de las escrituras de inventario Wazuh (alta/baja de sondas).
 
 Sin red: stub determinista que sustituye la costura ``_send`` (espejo de
 ``http.Client.Stub`` de Blood): enruta por método+ruta y registra peticiones.
 Cubre: register_probe (POST /agents — la clave del manager nunca sale), ip
-default "any" explícito, unregister_probe (resolución por nombre + DELETE),
-simetría mutua en ``reverse``, y denegación por defecto (tipo de contención
-y host sin configurar).
+default "any" explícito y unregister_probe (resolución por nombre + DELETE).
+Las escrituras se despachan por la capa unificada ``WazuhManagerAdapter``
+(espejo de Blood: la capa WazuhInventory quedó sustituida por WazuhManager);
+la contención vía active-response se prueba en ``test_wazuh_manager``.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import pytest
 
 from mamori.adapters.wazuh import WazuhConfig, WazuhWriteDeniedError
 from mamori.adapters.wazuh import client as wazuh_client
-from mamori.adapters.wazuh.inventory import WazuhInventoryAdapter
+from mamori.adapters.wazuh.manager import ActiveResponseConfig, WazuhManagerAdapter
 
 # ── Andamiaje ─────────────────────────────────────────────────────────────────
 
@@ -26,6 +27,20 @@ from mamori.adapters.wazuh.inventory import WazuhInventoryAdapter
 def _cfg() -> WazuhConfig:
     """Config de prueba (usuario/contraseña propios, puerto por defecto)."""
     return WazuhConfig(host="wazuh.local", user="analyst", password="s3cret")
+
+
+def _ar_cfg() -> ActiveResponseConfig:
+    """Config de active-response de prueba: forward con defaults stock,
+    inversas sin configurar (el API no revierte scripts stock → denegación
+    tipada)."""
+    return ActiveResponseConfig(
+        isolate="host-isolation",
+        unisolate="",
+        block="firewall-drop",
+        unblock="",
+        disable_account="disable-account",
+        enable_account="",
+    )
 
 
 class _StubSend:
@@ -66,13 +81,13 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> _StubSend:
     return s
 
 
-# ── Escrituras de inventario (capa WazuhInventory) ────────────────────────────
+# ── Escrituras de inventario (sondas vía capa unificada) ─────────────────────
 
 
 def test_register_probe_crea_la_sonda_y_la_clave_nunca_sale(stub: _StubSend) -> None:
     stub.route("POST", "/security/user/auth", 200, '{"data": {"token": "TOKEN123"}}')
     stub.route("POST", "/agents", 200, '{"data": {"id": "007", "key": "SECRETA-NO-LOGUEAR"}}')
-    adapter = WazuhInventoryAdapter(_cfg(), "register_probe")
+    adapter = WazuhManagerAdapter(_cfg(), _ar_cfg(), "register_probe")
     result = adapter.execute("sonda-01", {"name": "sonda-01", "ip": "10.0.0.99"})
     assert result == {"id": "007", "outcome": "registered"}
     # La clave que el manager devolvió es un secreto: no aparece en el
@@ -92,7 +107,7 @@ def test_register_probe_crea_la_sonda_y_la_clave_nunca_sale(stub: _StubSend) -> 
 def test_register_probe_sin_ip_envia_any_explicito(stub: _StubSend) -> None:
     stub.route("POST", "/security/user/auth", 200, '{"data": {"token": "T"}}')
     stub.route("POST", "/agents", 200, '{"data": {"id": "008"}}')
-    adapter = WazuhInventoryAdapter(_cfg(), "register_probe")
+    adapter = WazuhManagerAdapter(_cfg(), _ar_cfg(), "register_probe")
     result = adapter.execute("sonda-02", {"name": "sonda-02"})
     assert result == {"id": "008", "outcome": "registered"}
     # Sin ip se envía "any" explícito (default documentado de Wazuh).
@@ -103,7 +118,7 @@ def test_unregister_probe_resuelve_el_id_por_nombre_y_hace_delete(stub: _StubSen
     stub.route("POST", "/security/user/auth", 200, '{"data": {"token": "T"}}')
     stub.route("GET", "/agents/name/sonda-01", 200, '{"data": {"id": "007"}}')
     stub.route("DELETE", "/agents/007", 200, "{}")
-    adapter = WazuhInventoryAdapter(_cfg(), "unregister_probe")
+    adapter = WazuhManagerAdapter(_cfg(), _ar_cfg(), "unregister_probe")
     result = adapter.execute("sonda-01", {"name": "sonda-01"})
     assert result == {"id": "007", "outcome": "removed"}
     assert len(stub.requests) == 3
@@ -113,7 +128,7 @@ def test_unregister_probe_resuelve_el_id_por_nombre_y_hace_delete(stub: _StubSen
 def test_la_simetria_mutua_del_registro_se_cumple_en_la_capa_reverse(stub: _StubSend) -> None:
     stub.route("POST", "/security/user/auth", 200, '{"data": {"token": "T"}}')
     stub.route("POST", "/agents", 200, '{"data": {"id": "009"}}')
-    adapter = WazuhInventoryAdapter(_cfg(), "unregister_probe")
+    adapter = WazuhManagerAdapter(_cfg(), _ar_cfg(), "unregister_probe")
     # reverse de unregister_probe = registrar de nuevo.
     result = adapter.reverse("sonda-03", {"name": "sonda-03", "ip": "10.0.0.77"})
     assert result == {"id": "009", "outcome": "registered"}
@@ -121,17 +136,9 @@ def test_la_simetria_mutua_del_registro_se_cumple_en_la_capa_reverse(stub: _Stub
     assert stub.requests[1]["url"] == "https://wazuh.local:55000/agents"
 
 
-def test_la_capa_de_inventario_no_conoce_contencion() -> None:
-    # Denegar por defecto: el tipo de contención no existe en el registro
-    # de inventario de esta capa (el adaptador solo se construye para tipos
-    # registrados — espejo del NoAdapter de Blood).
-    with pytest.raises(ValueError, match="isolate_host"):
-        WazuhInventoryAdapter(_cfg(), "isolate_host")
-
-
 def test_sin_host_configurado_la_capa_deniega_la_escritura(stub: _StubSend) -> None:
     cfg = WazuhConfig(host="")
-    adapter = WazuhInventoryAdapter(cfg, "register_probe")
+    adapter = WazuhManagerAdapter(cfg, _ar_cfg(), "register_probe")
     with pytest.raises(WazuhWriteDeniedError, match="MAMORI_WAZUH_HOST"):
         adapter.execute("sonda-04", {"name": "sonda-04"})
     # Sin red: ni autenticación ni escritura.
