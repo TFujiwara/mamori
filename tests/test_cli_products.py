@@ -923,6 +923,24 @@ def test_cmd_chat_conversa_multi_turno_y_termina_con_salir(
     assert _lines_have(out, "Sesión de chat cerrada")
 
 
+def test_cmd_chat_conversa_con_el_objetivo_detect(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from mamori import cli
+
+    # El objetivo detect (detecciones externas) es superficie del chat:
+    # conversación con su persona y cierre limpio.
+    inputs = ["¿qué reportan las fuentes externas?", "salir"]
+    monkeypatch.setattr("builtins.input", lambda prompt="": inputs.pop(0))
+    monkeypatch.setattr(cli, "_build_llm", lambda args: _MockChatLLM())
+    r = cli.cmd_chat(_chat_args("detect", "ollama"))
+    out = capsys.readouterr().out
+    assert r == 0
+    assert _lines_have(out, "objetivo: detect")
+    assert _lines_have(out, "Análisis completado")
+    assert _lines_have(out, "Sesión de chat cerrada")
+
+
 def test_cmd_chat_termina_cuando_el_guion_se_agota(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

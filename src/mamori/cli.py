@@ -959,13 +959,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
         "hunt": ChatTarget.HUNT,
         "harden": ChatTarget.HARDEN,
         "contain": ChatTarget.CONTAIN,
+        "detect": ChatTarget.DETECT,
         "all": ChatTarget.ALL,
     }
     target = targets.get(args.target)
     if target is None:
         print(
             f"❌ Objetivo no reconocido: {args.target}. "
-            "Usa watch, hunt, harden, contain o all."
+            "Usa watch, hunt, harden, contain, detect o all."
         )
         return 1
     # Backend (misma validación que el resto de comandos).
@@ -1265,7 +1266,7 @@ def main():
     )
     chat_parser.add_argument(
         "--target", default="all",
-        help="Objetivo del chat: watch | hunt | harden | contain | all",
+        help="Objetivo del chat: watch | hunt | harden | contain | detect | all",
     )
     chat_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
     chat_parser.add_argument("--ollama-model", default="mistral")
