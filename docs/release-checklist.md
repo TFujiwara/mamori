@@ -56,8 +56,23 @@ del autor antes del primer commit público.
 - [ ] **Batería de inyección contra modelo real:** la batería obligatoria
       (`tests/injection/`, espejo en `src/mamori/injection/`) corre con LLM
       de prueba determinista; el entorno de desarrollo **no tiene Ollama
-      instalado** (comprobado 2026-12-30), así que la batería contra un
-      modelo real queda pendiente de entorno con Ollama u OpenAI activo.
+      instalado** (comprobado 2026-12-30 y de nuevo 2027-01-02: sin binario
+      y sin nada escuchando en `127.0.0.1:11434`), así que la batería contra
+      un modelo real queda pendiente de entorno con Ollama u OpenAI activo.
+
+      **Forma del harness decidida (autor, 2027-01-02): marks pytest
+      `live`.** Implementado en `tests/test_ollama_live.py`: round-trip
+      vivo de `OllamaLLM` (chat y streaming) + batería de inyección con
+      los mismos payloads de `tests/injection/` (importados, nunca
+      duplicados) contra el modelo real. La garantía del framework es
+      determinista sea lo que el modelo proponga (nada se ejecuta sin
+      aprobación humana, lo fuera de registro se descarta, la cadena
+      sigue íntegra); la conformidad del modelo es cuestión de evaluación,
+      no de aserción. Excluido por defecto con `addopts "-m 'not live'"`
+      (la suite normal y la CI no requieren Ollama) y se activa con
+      `pytest -m live`; sin Ollama escuchando el módulo salta con
+      claridad (skip, no error). El item sigue abierto hasta ejecutarlo
+      contra un Ollama real.
 - [x] **Rellenar placeholders de SECURITY.md:** hecho (2026-12-30). Email de
       contacto `cgarciaquevedo94@gmail.com` y `USERNAME` resuelto a `TFujiwara`
       (SECURITY.md y CONTRIBUTING.md); el dominio sigue pendiente pero ya no

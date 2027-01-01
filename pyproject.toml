@@ -45,3 +45,10 @@ disable_error_code = ["assignment", "no-untyped-def", "no-untyped-call", "no-any
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# La suite por defecto (y la CI) no requieren endpoints reales: los tests
+# `live` (smoke contra Ollama en localhost:11434) se excluyen y se activan
+# explícitamente con `pytest -m live` (decisión del autor, 2027-01-02).
+addopts = "-m 'not live'"
+markers = [
+    "live: smoke contra endpoint real (Ollama en localhost:11434); excluido por defecto — ejecutar con pytest -m live",
+]
