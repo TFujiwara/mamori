@@ -12,7 +12,7 @@ tipado con la web viva — que vive en su propio repo (`mamori-keppan`).
 - La telemetría es un dato hostil
 - Solo lectura por defecto
 - Toda acción exige aprobación humana
-- Agnóstico del modelo (OpenAI, Ollama, LM Studio)
+- Agnóstico del modelo (Ollama, OpenAI-compatible, Anthropic)
 - Todo verificable: cada afirmación enlaza a evidencia
 
 ## Arquitectura

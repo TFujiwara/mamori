@@ -337,8 +337,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
     if args.adapter != "wazuh":
         print("⚠️  Solo se soporta 'wazuh' como adaptador en v1.0")
         return 1
-    if args.model not in ("ollama", "openai"):
-        print("❌ Modelo no reconocido. Usa 'ollama' o 'openai'")
+    if args.model not in ("ollama", "openai", "anthropic"):
+        print("❌ Modelo no reconocido. Usa 'ollama', 'openai' o 'anthropic'")
         return 1
 
     graph = CaseGraph(args.database)
@@ -1045,14 +1045,18 @@ def cmd_chat(args: argparse.Namespace) -> int:
         )
         return 1
     # Backend (misma validación que el resto de comandos).
-    if args.model not in ("ollama", "openai"):
-        print("❌ Modelo no reconocido. Usa 'ollama' o 'openai'")
+    if args.model not in ("ollama", "openai", "anthropic"):
+        print("❌ Modelo no reconocido. Usa 'ollama', 'openai' o 'anthropic'")
         return 1
     print(
         f"🧠 Chat con Mamori · objetivo: {chat_target_name(target)} "
         "· escribe «salir» para terminar"
     )
     llm = _build_llm(args)
+    if llm is None:
+        # Backend no construible (falta ANTHROPIC_API_KEY, falta el paquete
+        # openai…): la denegación tipada ya se imprimió en _build_llm.
+        return 1
     session = new_session(target)
     while True:
         try:
@@ -1199,9 +1203,33 @@ def _build_llm(args: argparse.Namespace):
             print("❌ Paquete 'openai' no instalado. Ejecuta: pip install openai")
             return None
         from mamori.llm.openai import OpenAICompatibleLLM
-        return OpenAICompatibleLLM(model=args.openai_model or "gpt-4o")
+        # BACKEND OpenAI-compatible: base_url/API key por entorno (gateway
+        # OpenAI-estilo como la API de NaN, vLLM, LM Studio...). Sin
+        # OPENAI_BASE_URL se usa el endpoint por defecto del SDK. Mismas
+        # variables que lee el CLI de Blood (parity).
+        return OpenAICompatibleLLM(
+            model=args.openai_model or "gpt-4o",
+            base_url=os.environ.get("OPENAI_BASE_URL") or None,
+            api_key=os.environ.get("OPENAI_API_KEY") or None,
+        )
+    elif args.model == "anthropic":
+        # AnthropicLLM habla HTTP directo con httpx (sin SDK). La API de
+        # Anthropic no es compatible con OpenAI (x-api-key, system de primer
+        # nivel): backend propio. La clave viene del entorno; sin ella se
+        # deniega tipada antes de construir el backend. ANTHROPIC_BASE_URL
+        # permite apuntar a un proxy que hable el formato de Anthropic.
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        if not api_key:
+            print("❌ Falta la variable de entorno ANTHROPIC_API_KEY. Expórtala para usar --model anthropic")
+            return None
+        from mamori.llm.anthropic import AnthropicLLM
+        return AnthropicLLM(
+            model=args.anthropic_model or "claude-sonnet-4-5",
+            api_key=api_key,
+            base_url=os.environ.get("ANTHROPIC_BASE_URL") or None,
+        )
     else:
-        print("❌ Modelo no reconocido. Usa 'ollama' o 'openai'")
+        print("❌ Modelo no reconocido. Usa 'ollama', 'openai' o 'anthropic'")
         return None
 
 
@@ -1221,9 +1249,10 @@ def main():
     triage_parser.add_argument("--scope", nargs="*", default=[], help="Hosts/cuentas en alcance")
 
     # args globales LLM
-    triage_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    triage_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     triage_parser.add_argument("--ollama-model", default="mistral")
     triage_parser.add_argument("--openai-model", default="gpt-4o")
+    triage_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: respond (v0.4 — respuesta con aprobación humana)
     respond_parser = subparsers.add_parser(
@@ -1245,9 +1274,10 @@ def main():
         action="store_true",
         help="Activa explícitamente el nivel 2 (ejecución); desactivado por defecto",
     )
-    respond_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    respond_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     respond_parser.add_argument("--ollama-model", default="mistral")
     respond_parser.add_argument("--openai-model", default="gpt-4o")
+    respond_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: sign-plugin (v1.0 — plugins firmados)
     sign_parser = subparsers.add_parser(
@@ -1270,9 +1300,10 @@ def main():
     watch_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
     watch_parser.add_argument("--output", default=None, help="Directorio de salida para el informe")
     watch_parser.add_argument("--scope", nargs="*", default=[], help="Hosts/cuentas en alcance")
-    watch_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    watch_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     watch_parser.add_argument("--ollama-model", default="mistral")
     watch_parser.add_argument("--openai-model", default="gpt-4o")
+    watch_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: hunt (v1.0 — producto Hunt: consultas de solo lectura)
     hunt_parser = subparsers.add_parser(
@@ -1292,9 +1323,10 @@ def main():
     )
     harden_parser.add_argument("--case", dest="case_id", required=True, help="Caso del que redacta (debe existir)")
     harden_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
-    harden_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    harden_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     harden_parser.add_argument("--ollama-model", default="mistral")
     harden_parser.add_argument("--openai-model", default="gpt-4o")
+    harden_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: contain (v1.0 — producto Contain: acción aprobada por id)
     contain_parser = subparsers.add_parser(
@@ -1322,9 +1354,10 @@ def main():
         help="Caso al que se cuelgan las propuestas (debe existir)",
     )
     prevent_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
-    prevent_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    prevent_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     prevent_parser.add_argument("--ollama-model", default="mistral")
     prevent_parser.add_argument("--openai-model", default="gpt-4o")
+    prevent_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: register-probe (alta de sondas: propuesta al gate vía
     # registro de inventario — la ejecución es un paso humano aparte)
@@ -1385,9 +1418,10 @@ def main():
         help="Caso al que se cuelga la propuesta (debe existir)",
     )
     detect_parser.add_argument("--database", default="mamori.db", help="Path de la base de datos SQLite")
-    detect_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    detect_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     detect_parser.add_argument("--ollama-model", default="mistral")
     detect_parser.add_argument("--openai-model", default="gpt-4o")
+    detect_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: chat (superficie CLI del human-in-the-loop: REPL con los agentes)
     chat_parser = subparsers.add_parser(
@@ -1397,9 +1431,10 @@ def main():
         "--target", default="all",
         help="Objetivo del chat: watch | hunt | harden | contain | detect | all",
     )
-    chat_parser.add_argument("--model", default="ollama", choices=["ollama", "openai"])
+    chat_parser.add_argument("--model", default="ollama", choices=["ollama", "openai", "anthropic"])
     chat_parser.add_argument("--ollama-model", default="mistral")
     chat_parser.add_argument("--openai-model", default="gpt-4o")
+    chat_parser.add_argument("--anthropic-model", default="claude-sonnet-4-5")
 
     # subcomando: audit verify (v1.0 — integridad de la cadena firmada)
     audit_parser = subparsers.add_parser(
